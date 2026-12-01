@@ -1,0 +1,149 @@
+# Architecture Notes
+
+These notes describe the current implementation, not a future design. The
+application is a modular monolith: one FastAPI process, one PostgreSQL database,
+and modules grouped by responsibility.
+
+## HTTP request flow
+
+1. [`create_app()`](../app/main.py#L27) configures the application lifespan,
+   versioned router, and centralized exception handlers.
+2. [`api_router`](../app/api/v1/router.py) registers the version 1 routers under
+   `/api/v1`.
+3. A route validates path, query, and JSON input with FastAPI and Pydantic.
+   For example, [`list_projects()`](../app/api/v1/projects.py#L69) parses
+   filters and calls `ProjectService.list_for_user()`.
+4. Protected routes use
+   [`get_current_active_user()`](../app/dependencies/auth.py#L18) to validate a
+   bearer token and load the current active account.
+5. Services enforce business rules and transaction boundaries. Repositories
+   issue SQLAlchemy queries and return ORM records.
+6. Routes shape explicit response schemas rather than returning ORM objects
+   directly. Password hashes and token-version fields are not public fields.
+
+The database engine and session factory live in
+[`app/core/database.py`](../app/core/database.py). The
+[`get_db()` dependency](../app/dependencies/database.py#L10) yields one
+synchronous session per request and always closes it. It does not commit
+implicitly.
+
+## Main layers
+
+| Layer | Responsibility | Example |
+| --- | --- | --- |
+| API routes | HTTP paths, status codes, dependencies, and response schemas | [`projects.py`](../app/api/v1/projects.py), `list_projects()` |
+| Schemas | Validate request data and define safe response shapes | [`project.py`](../app/schemas/project.py), `ProjectCreate` |
+| Services | Business rules, authorization rechecks, and transactions | [`project.py`](../app/services/project.py), `ProjectService` |
+| Repositories | Parameterized SQLAlchemy statements and persistence operations | [`project.py`](../app/repositories/project.py), `ProjectRepository.list_accessible()` |
+| Models | Tables, foreign keys, checks, indexes, and ORM relationships | [`project.py`](../app/models/project.py), `Project` |
+| Core/dependencies | Settings, database lifecycle, errors, authentication, and reusable access checks | [`security.py`](../app/core/security.py), [`permissions.py`](../app/dependencies/permissions.py) |
+
+This separation keeps routes small: an API handler translates HTTP input into a
+service call, while the repository does not decide whether a user is allowed to
+perform a business operation.
+
+## Database relationships
+
+The Alembic migrations are the schema source of truth. The SQLAlchemy models
+describe these relationships:
+
+```text
+User 1--* WorkspaceMember *--1 Workspace 1--* Project
+Project 1--* ProjectMember *--1 WorkspaceMember
+Project 1--* Task 1--* Comment
+User 1--* Task (assignee and creator)
+User 1--* Comment (author)
+```
+
+- `WorkspaceMember` joins users and workspaces and stores the workspace role.
+  Its primary key prevents duplicate memberships; a partial unique index allows
+  at most one owner per workspace.
+- `ProjectMember` grants project access without introducing project-level
+  roles. Composite foreign keys tie its project and workspace membership to the
+  same workspace.
+- `Task` stores both `workspace_id` and `project_id`. A composite foreign key
+  ensures the project belongs to that workspace. `assigned_to` is nullable.
+- `Comment` belongs to a task and records its author. Deleting a task cascades
+  to its comments; deleting a user who is a historical author is restricted.
+- Workspace deletion cascades through workspace-owned projects, tasks, and
+  comments, but does not delete user accounts. Removing a membership also
+  removes that user's project assignments in that workspace and clears task
+  assignments that are no longer valid.
+
+Database constraints protect invariants even if writes race or bypass request
+validation. Services handle rules that depend on current roles or multiple
+records, such as whether a user is eligible for a task assignment.
+
+## Authentication and authorization
+
+Passwords are hashed with pwdlib's recommended Argon2id hasher in
+[`app/core/security.py`](../app/core/security.py). The unknown-user login path
+performs a dummy verification so the response does not disclose whether an
+email exists.
+
+The API issues short-lived HS256 access tokens with subject, issued-at,
+expiration, issuer, audience, and token-version claims. The
+[`decode_access_token()`](../app/core/security.py#L56) helper validates the
+signature and required claims. `get_current_active_user()` then checks that the
+account is active and that the token version still matches the database. A
+password change increments that version, invalidating earlier access tokens.
+Workspace roles are deliberately not stored in tokens.
+
+Authorization is checked against current database records:
+
+- `workspace_role_required()` in
+  [`app/dependencies/permissions.py`](../app/dependencies/permissions.py)
+  checks current workspace membership and role.
+- [`lock_workspace_and_actor()`](../app/services/workspace_access.py#L41)
+  reloads and locks the workspace and actor membership inside write
+  transactions.
+- [`require_project_access()`](../app/services/project_access.py#L21) grants
+  owners/admins access to all projects in their workspace and members access
+  only to assigned projects.
+- [`require_task_access()`](../app/services/task_access.py#L26) verifies the
+  complete workspace/project/task path before loading a task.
+- Members can change status only on tasks assigned to themselves. Owners and
+  admins can manage tasks within their workspace.
+- A user may create a comment on an accessible task, but only its author may
+  edit or delete it. Current access to the parent task is still required.
+
+Inaccessible workspace, project, and task identifiers are hidden with 404
+responses where appropriate. Filtering and pagination remain inside the
+authorized workspace/project query, so counts do not include out-of-scope
+records.
+
+## Transaction management
+
+Write services use explicit `with session.begin():` blocks. The session
+dependency only manages session creation and cleanup; it does not decide when
+to commit. This makes the unit of work visible at the service method that owns
+the business operation.
+
+For workspace mutations, services lock the workspace before locking the actor's
+membership and dependent rows. Project, task, and comment writes follow the
+same parent-before-child pattern. Rechecking authorization while holding these
+locks prevents a concurrent role change or membership removal from authorizing
+a stale write. Database unique constraints remain the final protection against
+duplicate membership and assignment races.
+
+Integration tests use a separate PostgreSQL database. Each request in a test is
+bound to a rollback-only outer transaction, with savepoints allowing application
+services to use their normal transaction blocks without persisting test data.
+SQLite is not used as a substitute.
+
+## Engineering trade-offs
+
+- Synchronous SQLAlchemy sessions and synchronous database handlers match the
+  assessment requirements and avoid async database complexity.
+- PostgreSQL constraints enforce structural rules; services enforce
+  context-dependent business rules. This duplicates some validation
+  intentionally so invalid data is rejected at both boundaries.
+- Project and task searches use literal, case-insensitive substring matching
+  with allowlisted sort columns. No trigram extension/index is installed;
+  ordinary B-tree indexes do not speed up arbitrary substring searches.
+- Access tokens are simple and stateless, with token-version checks against the
+  database. There is no single-token logout endpoint; a password change
+  invalidates all access tokens. Refresh tokens, email verification, password
+  recovery, MFA, and rate limiting are outside the current scope.
+- Project and task statuses permit any valid transition. A workflow state
+  machine is not part of this implementation.

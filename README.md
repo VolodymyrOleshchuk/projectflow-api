@@ -1,11 +1,13 @@
 # ProjectFlow API
 
-ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stages 1–7** of ProjectFlow: the foundation,
-authentication, workspaces and RBAC, workspace-scoped project management,
-project-scoped task management, task comments, and filtering/search/pagination.
-It provides registration/login, authenticated profiles, workspace/project/task
-CRUD, comments, and database-backed authorization.
+ProjectFlow API is a team and project management platform. The current feature
+set includes account registration and login, workspaces and role-based access,
+projects, tasks, comments, and PostgreSQL-backed filtering and pagination.
+The application is a modular monolith intended as a practical backend
+assessment, not a production-ready hosted service.
+
+The interactive API reference is available at
+[http://localhost:8000/docs](http://localhost:8000/docs) after startup.
 
 ## Technology stack
 
@@ -27,7 +29,8 @@ contracts, API routes delegate business rules and transaction boundaries to
 services, and repositories encapsulate SQLAlchemy queries. Workspace and
 project membership are association models; workspace roles, project access,
 task assignees, and comment authorship are checked against PostgreSQL rather
-than JWT claims.
+than JWT claims. See the [architecture notes](docs/architecture.md) for the
+request flow, database relationships, and transaction boundaries.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
@@ -69,7 +72,24 @@ app/
   services/        Auth, user, workspace, project, membership, task, and comment rules
 tests/             Foundation and PostgreSQL integration tests
 alembic/            Migration environment and versioned schema history
+docs/               Architecture and design notes
 ```
+
+## Database relationships
+
+| Record | Relationship and integrity rule |
+| --- | --- |
+| User | Can belong to many workspaces through `workspace_members`; creator and comment-author references are retained for audit/history. Task assignments are nullable and are cleared when access is revoked. |
+| Workspace | Has one or more memberships and owns its projects. A partial unique index allows at most one owner. |
+| Workspace member | Joins one user to one workspace with `owner`, `admin`, or `member` role. |
+| Project | Belongs to one workspace and has project assignments, tasks, and a creator. |
+| Project member | Joins a project to a workspace member. Composite foreign keys prevent cross-workspace assignments. |
+| Task | Belongs to a project in the same workspace; an optional assignee must be a user. |
+| Comment | Belongs to a task and has a user author. Deleting a task deletes its comments; deleting an author is restricted. |
+
+Foreign-key behavior is intentional: deleting a workspace cascades its projects
+and memberships, project deletion cascades tasks and assignments, and task
+deletion cascades comments. These cascades do not delete user accounts.
 
 ## Windows PowerShell: local setup
 
@@ -152,6 +172,9 @@ the containers while preserving the PostgreSQL volume.
 | `POSTGRES_DB` | `projectflow` | Compose PostgreSQL database |
 | `POSTGRES_USER` | `projectflow` | Compose local database user |
 | `POSTGRES_PASSWORD` | `projectflow` | Compose local-only password |
+| `POSTGRES_PORT` | `5432` | Host port for PostgreSQL, bound to `127.0.0.1` |
+| `BACKEND_PORT` | `8000` | Host port mapped to the backend container |
+| `TEST_DATABASE_URL` | unset | PostgreSQL integration-test URL; must target a separate database ending in `_test` |
 
 `DATABASE_URL` is used by the application and Alembic. In Docker Compose it is
 constructed using the database service name `db`.
@@ -220,8 +243,9 @@ docker compose --profile integration-test rm -sf test-db
 ```
 
 The coverage command reports measured application coverage and missing lines;
-it does not impose a percentage threshold. GitHub Actions runs lint, formatting,
-the PostgreSQL-backed test suite with coverage, and an Alembic metadata check.
+it does not impose a percentage threshold.
+[GitHub Actions](.github/workflows/ci.yml) runs lint, formatting, the
+PostgreSQL-backed test suite with coverage, and an Alembic metadata check.
 
 The test database service has no persistent volume and is isolated from the
 normal application database service.
@@ -311,11 +335,14 @@ Workspace responses include `current_user_role`; member responses include the
 member's safe profile and role. Password fields, token versions, and membership
 secrets are not returned.
 
-### Workspace authorization model
+### RBAC permission matrix
 
 Roles are read from `workspace_members` on every protected request. Tokens do
 not carry workspace roles. This means role changes and membership removals take
 effect immediately without waiting for token expiry.
+
+Any authenticated user may create a workspace and becomes its initial owner.
+The matrix describes permissions after a user is a workspace member.
 
 | Action | Owner | Admin | Member |
 | --- | --- | --- | --- |
@@ -327,6 +354,12 @@ effect immediately without waiting for token expiry.
 | Remove/change another admin | Yes | No | No |
 | Update or delete workspace | Yes | No | No |
 | Transfer or remove owner | No | No | No |
+| Read projects and tasks | All workspace projects | All workspace projects | Assigned projects only |
+| Create, update, or delete projects; manage project assignments | Yes | Yes | No |
+| Create, update, or delete tasks; change priority or assignee | Yes | Yes | No |
+| Change task status | Any accessible task | Any accessible task | Own assigned tasks in an assigned project |
+| Read or create comments on accessible tasks | Yes | Yes | Yes |
+| Edit or delete comments | Own comments only | Own comments only | Own comments only |
 
 Adding a member requires an existing active ProjectFlow account. Email
 verification and invitation delivery are not part of this stage. Users who are
@@ -521,14 +554,6 @@ Project `search` filters project names and `member_id` filters project
 assignments; task `search` filters task titles and `assigned_to` filters task
 assignments. These are independent resource-scoped filters.
 
-| Task action | Owner | Admin | Member |
-| --- | --- | --- | --- |
-| Create, update details, assign/unassign, change priority, delete | Yes | Yes | No |
-| List/read tasks in a project | All workspace projects | All workspace projects | Assigned projects only |
-| Change task status | Any accessible task | Any accessible task | Only tasks assigned to self in an assigned project |
-| Assign a workspace owner/admin | Yes | Yes | No |
-| Assign a regular member | If the member has project access | If the member has project access | No |
-
 Assignees must be active workspace members. A regular member must also have an
 explicit project assignment; a workspace owner or admin already has project
 access and does not need a separate project assignment. The service validates
@@ -642,6 +667,20 @@ Example login response:
 }
 ```
 
+Use the returned token to call a protected endpoint from PowerShell:
+
+```powershell
+$login = Invoke-RestMethod -Method Post `
+    -Uri "http://localhost:8000/api/v1/auth/login" `
+    -ContentType "application/json" `
+    -Body (@{
+        email = "alice@example.com"
+        password = "a-long-unique-password"
+    } | ConvertTo-Json)
+$headers = @{ Authorization = "Bearer $($login.access_token)" }
+Invoke-RestMethod -Uri "http://localhost:8000/api/v1/users/me" -Headers $headers
+```
+
 Example profile update:
 
 ```json
@@ -680,43 +719,36 @@ The token is a short-lived access token only; refresh tokens are not implemented
   are not implemented.
 - Refresh tokens and other features are reserved for later stages.
 
-## Current implementation status
+## Current implementation status and limitations
 
-**Stages 1–7 implemented:** application foundation, PostgreSQL/Alembic setup,
-authentication, workspaces and RBAC, project/task CRUD and memberships,
-task assignment integrity, task comments, scoped filtering/search/sorting,
-pagination, and PostgreSQL integration tests.
+The implemented scope includes registration/login, profile management,
+workspaces and memberships, project/task/comment operations, and scoped
+filtering and pagination. The API has 37 operations and six Alembic revisions;
+the current PostgreSQL-backed suite contains 86 tests. Re-run the commands in
+the testing section for current results rather than relying on these counts.
 
-**Not implemented:** refresh tokens and other later-stage functionality.
+There are no refresh tokens, email verification, invitation delivery, password
+recovery, rate limiting, or multi-factor authentication. Project and task
+statuses accept any valid value; there is no workflow transition engine.
+Substring search is literal and case-insensitive but is not accelerated by a
+trigram index, which may matter for large datasets.
+There is no single-token logout endpoint; changing a password invalidates all
+previous access tokens.
 
 ## Architectural decisions and trade-offs
 
-- Synchronous SQLAlchemy sessions and synchronous DB routes keep the first
-  iteration simple and match the requested transaction model.
-- The database dependency owns session lifecycle, not transaction commits, so
-  transaction boundaries remain explicit in future services.
-- The no-op first migration preserves the original history; later revisions add
-  users, workspaces, projects, tasks, and comments without rewriting prior
-  history.
-- Authentication integration tests use a separate PostgreSQL database rather
-  than SQLite so UUIDs, constraints, transactions, and concurrency behavior
-  match production.
-- Workspace roles are authoritative in PostgreSQL. A partial unique index
-  prevents multiple owners, while application services prevent normal role
-  changes from removing or replacing the owner. Membership operations serialize
-  writes by locking the workspace row before membership rows.
-- Project assignment is an association, not a second role system. Composite
-  foreign keys enforce that assignment `workspace_id` matches both the project
-  and workspace membership. The extra `(workspace_id, id)` project uniqueness
-  exists specifically to support that composite reference.
-- Project creator and workspace references use restrictive/cascading delete
-  behavior respectively: deleting a workspace removes its projects, while a
-  project or workspace deletion never deletes users.
-- Task assignee eligibility depends on a current workspace role and, for regular
-  members, an explicit project assignment. The service revalidates it under the
-  workspace lock and atomically unassigns tasks when that access is revoked.
-- Comment authorship is historical and restrictive at the user foreign key,
-  while comment visibility and author-only edits/deletes always require current
-  access through the parent task hierarchy.
-- The Compose credentials are deliberately convenient local defaults, not
-  production secrets. Production deployments must inject their own values.
+- Synchronous SQLAlchemy sessions and request-scoped transactions keep the
+  transaction model explicit and approachable.
+- PostgreSQL constraints enforce invariants that must hold even under
+  concurrent requests; services add the contextual authorization checks that
+  cannot be represented as simple constraints.
+- Workspace roles remain in PostgreSQL, not JWTs, so membership changes apply
+  to existing tokens immediately.
+- Project and task search use ordinary PostgreSQL `ILIKE` substring queries.
+  A trigram index is deferred until measured query volume justifies its extra
+  migration and database-extension requirements.
+- Docker's sample credentials are for local development only. Production
+  deployments must inject secrets and configure network access deliberately.
+
+For a step-by-step explanation of these choices, see
+[docs/architecture.md](docs/architecture.md).
