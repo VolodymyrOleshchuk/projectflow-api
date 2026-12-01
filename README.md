@@ -109,6 +109,9 @@ Open [http://localhost:8000/docs](http://localhost:8000/docs),
 Docker Compose has safe local-only defaults for the database and starts the
 backend only after PostgreSQL passes its health check. The backend runs
 `alembic upgrade head` before Uvicorn and has its own readiness health check.
+The database port is bound to the host loopback interface; the default
+credentials are for local development only. Do not expose this port to a
+network without configuring a unique password and restricting network access.
 No `.env` file is required for the default local startup:
 
 ```powershell
@@ -202,6 +205,7 @@ isolated Compose test database:
 docker compose --profile integration-test up -d test-db
 $env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only@127.0.0.1:5433/projectflow_test"
 .\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .
 ```
@@ -214,6 +218,10 @@ tests run. When finished, clear the variable and remove only the test service:
 Remove-Item Env:TEST_DATABASE_URL
 docker compose --profile integration-test rm -sf test-db
 ```
+
+The coverage command reports measured application coverage and missing lines;
+it does not impose a percentage threshold. GitHub Actions runs lint, formatting,
+the PostgreSQL-backed test suite with coverage, and an Alembic metadata check.
 
 The test database service has no persistent volume and is isolated from the
 normal application database service.
