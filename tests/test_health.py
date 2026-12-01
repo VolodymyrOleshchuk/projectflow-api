@@ -17,14 +17,16 @@ class SuccessfulSession:
     def __init__(self) -> None:
         self.queries: list[str] = []
 
-    def execute(self, statement: Any) -> None:
-        self.queries.append(str(statement))
+    def execute(self, _statement: Any) -> None:
+        self.queries.append(str(_statement))
 
 
 class UnavailableSession:
     """Minimal session stand-in that simulates a PostgreSQL failure."""
 
-    def execute(self, statement: Any) -> None:
+    def execute(self, _statement: Any) -> None:
+        if str(_statement) != "SELECT 1":
+            raise AssertionError("Readiness must execute SELECT 1")
         raise SQLAlchemyError("sensitive database connection detail")
 
 
@@ -82,6 +84,11 @@ def test_openapi_and_swagger_ui_are_available(client: Any) -> None:
 
     assert openapi_response.status_code == 200
     assert openapi_response.json()["info"]["title"] == "ProjectFlow API"
+    bearer_scheme = openapi_response.json()["components"]["securitySchemes"][
+        "HTTPBearer"
+    ]
+    assert bearer_scheme["scheme"] == "bearer"
+    assert openapi_response.json()["paths"]["/api/v1/users/me"]["get"]["security"]
     assert docs_response.status_code == 200
     assert "swagger-ui" in docs_response.text
     assert redoc_response.status_code == 200

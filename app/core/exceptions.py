@@ -36,12 +36,14 @@ class ApplicationError(Exception):
         code: str,
         message: str,
         details: list[dict[str, str]] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details or []
+        self.headers = headers
 
 
 def _error_payload(
@@ -98,15 +100,16 @@ async def application_error_handler(
     return JSONResponse(
         status_code=exc.status_code,
         content=_error_payload(exc.code, exc.message, exc.details),
+        headers=exc.headers,
     )
 
 
 async def unexpected_exception_handler(
     _: Request,
-    exc: Exception,
+    _exc: Exception,
 ) -> JSONResponse:
     """Log only a generic event and return a non-sensitive server error."""
-    logger.error("Unhandled application error")
+    logger.error("Unhandled application error (%s)", type(_exc).__name__)
     return JSONResponse(
         status_code=500,
         content=_error_payload(

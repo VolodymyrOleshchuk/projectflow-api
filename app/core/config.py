@@ -1,8 +1,10 @@
 """Environment-backed application settings."""
 
+import secrets
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +26,26 @@ class Settings(BaseSettings):
     )
     debug: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    jwt_secret: SecretStr | None = None
+    jwt_issuer: str = "projectflow-api"
+    jwt_audience: str = "projectflow-client"
+    access_token_lifetime_minutes: int = 30
+
+    @model_validator(mode="after")
+    def validate_jwt_configuration(self) -> "Settings":
+        """Require a strong explicit secret outside local development."""
+        secret = (
+            self.jwt_secret.get_secret_value() if self.jwt_secret is not None else ""
+        )
+        if not secret.strip():
+            if self.environment.lower() != "development":
+                raise ValueError("JWT_SECRET must be configured outside development")
+            self.jwt_secret = SecretStr(secrets.token_urlsafe(32))
+        elif len(secret.encode("utf-8")) < 32:
+            raise ValueError("JWT_SECRET must contain at least 32 bytes")
+        if self.access_token_lifetime_minutes < 1:
+            raise ValueError("ACCESS_TOKEN_LIFETIME_MINUTES must be positive")
+        return self
 
 
 @lru_cache

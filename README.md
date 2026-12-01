@@ -1,10 +1,10 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stage 1: Project Foundation** only. It
-establishes the API, configuration, PostgreSQL integration, migrations, Docker
-workflow, and test setup; it does not yet implement authentication, workspaces,
-projects, tasks, or comments.
+stages. This repository contains **Stage 1 (Project Foundation) and Stage 2
+(User Management and JWT Authentication)**. It provides registration, login,
+authenticated self-service profiles, and password changes. Workspaces, projects,
+tasks, and comments are not implemented yet.
 
 ## Technology stack
 
@@ -12,6 +12,7 @@ projects, tasks, or comments.
 - FastAPI and Pydantic v2 / Pydantic Settings
 - SQLAlchemy 2.0 synchronous sessions
 - PostgreSQL with psycopg 3
+- PyJWT access tokens and Argon2id password hashing with pwdlib
 - Alembic
 - Docker and Docker Compose
 - Pytest and Ruff
@@ -19,16 +20,30 @@ projects, tasks, or comments.
 ## Architecture
 
 The application is a modular monolith. `app/api` owns versioned HTTP routes;
-`app/core` contains configuration, database infrastructure, errors, and
-logging; and `models`, `schemas`, `services`, `repositories`, and `dependencies`
-provide clear homes for later domain implementation.
+`app/core` contains configuration, database infrastructure, errors, logging,
+and security primitives. Pydantic request/response schemas define public
+contracts, API routes delegate business rules and transaction boundaries to
+services, and repositories encapsulate SQLAlchemy queries.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
 should use an explicit `with session.begin():` boundary; read-only operations
 do not commit. The dependency does not commit implicitly. Alembic is the sole
-schema management mechanism; the initial migration is intentionally empty and
-creates no business tables.
+schema management mechanism. Migration `0002_create_users` adds only the user
+table.
+
+Passwords are hashed using pwdlib's recommended Argon2id configuration.
+Unknown login emails perform a dummy hash verification and all invalid or
+inactive credentials return the same response. Email addresses are stripped
+and case-folded before persistence; a PostgreSQL unique constraint resolves
+concurrent duplicate registrations safely.
+
+Access tokens use HS256 with `sub`, `iat`, `exp`, `iss`, `aud`, and `tv`
+(token-version) claims. The API validates the signature, claims, issuer,
+audience, expiration, active state, and current token version for each
+authenticated request. Password changes update the hash and increment
+`token_version` in one transaction, revoking all previously issued access
+tokens. Tokens contain no workspace roles or permissions.
 
 `GET /api/v1/health` reports process health. `GET /api/v1/ready` runs `SELECT 1`
 and returns 503 if PostgreSQL is unavailable. Errors use one JSON envelope.
@@ -40,15 +55,15 @@ Uvicorn access logging is disabled to avoid logging sensitive query strings.
 
 ```text
 app/
-  api/v1/          Versioned routers and health endpoints
-  core/            Settings, database, errors, and logging
-  dependencies/    Request-scoped FastAPI dependencies
-  models/          SQLAlchemy declarative base
-  repositories/    Reserved for data access code in later stages
-  schemas/         Shared Pydantic response schemas
-  services/        Reserved for domain services in later stages
-tests/             Pytest fixtures and foundation behavior tests
-alembic/            Migration environment and empty baseline revision
+  api/v1/          Versioned health, authentication, and user routes
+  core/            Settings, database, errors, logging, password/JWT helpers
+  dependencies/    Database session and bearer authentication
+  models/          SQLAlchemy base and User model
+  repositories/    User database queries
+  schemas/         Authentication, user, and shared response schemas
+  services/        Authentication and user business rules
+tests/             Foundation tests and PostgreSQL auth integration tests
+alembic/            Migration environment and versioned schema history
 ```
 
 ## Windows PowerShell: local setup
@@ -70,8 +85,10 @@ If PowerShell blocks activation, use the venv interpreter directly:
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-Set `DATABASE_URL` in `.env` to the local PostgreSQL connection string, then
-apply migrations and launch the API:
+Set `DATABASE_URL` in `.env` to the local PostgreSQL connection string. In
+development, an unset `JWT_SECRET` is generated temporarily for the process;
+all tokens signed with it become invalid after restart. Set a long random secret
+if you want stable local tokens. Apply migrations and launch the API:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -94,9 +111,18 @@ docker compose up --build
 ```
 
 Set `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`,
-`BACKEND_PORT`, and application settings in `.env` to override the Compose
-defaults. `.env.example` contains local development examples only. Do not use
-the sample credentials in production.
+`BACKEND_PORT`, `JWT_SECRET`, and application settings in `.env` to override
+the Compose defaults. In development, Compose can start without `JWT_SECRET`;
+the API generates a temporary one, so tokens become invalid after a restart.
+Non-development environments require an explicitly configured secret. Generate
+one locally with:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+`.env.example` contains local development examples only. Never use sample
+database credentials or an ephemeral JWT secret in production.
 
 Stop the containers with `Ctrl+C`; run `docker compose down` to stop and remove
 the containers while preserving the PostgreSQL volume.
@@ -111,6 +137,10 @@ the containers while preserving the PostgreSQL volume.
 | `DATABASE_URL` | local PostgreSQL URL | SQLAlchemy PostgreSQL URL using psycopg 3 |
 | `DEBUG` | `false` | FastAPI debug mode |
 | `LOG_LEVEL` | `INFO` | Standard logging level |
+| `JWT_SECRET` | ephemeral in development | Secret of at least 32 UTF-8 bytes for HS256 |
+| `JWT_ISSUER` | `projectflow-api` | Required access-token issuer |
+| `JWT_AUDIENCE` | `projectflow-client` | Required access-token audience |
+| `ACCESS_TOKEN_LIFETIME_MINUTES` | `30` | Positive access token lifetime |
 | `POSTGRES_DB` | `projectflow` | Compose PostgreSQL database |
 | `POSTGRES_USER` | `projectflow` | Compose local database user |
 | `POSTGRES_PASSWORD` | `projectflow` | Compose local-only password |
@@ -120,9 +150,15 @@ constructed using the database service name `db`.
 
 ## Alembic migrations
 
-The initial `0001_initial` revision deliberately establishes an empty migration
-head. No models or business tables are present in Stage 1. Create a migration
-after adding models in a later stage:
+The initial `0001_initial` revision is empty. `0002_create_users` creates the
+user table and constraints. Run the existing migrations with:
+
+```powershell
+.\.venv\Scripts\alembic.exe upgrade head
+```
+
+For later model changes, create and review an Alembic revision before applying
+it:
 
 ```powershell
 .\.venv\Scripts\alembic.exe revision --autogenerate -m "describe schema change"
@@ -134,30 +170,110 @@ through Alembic revisions.
 
 ## Tests and linting
 
-The test suite uses FastAPI `TestClient` and replaces the database dependency
-with controlled session stand-ins for readiness checks. It does not connect to
-or mutate a development database. Run:
+The health checks use controlled session stand-ins. Authentication tests use
+PostgreSQL and apply Alembic migrations to a separate database whose name must
+end in `_test`. They never use SQLite and the test fixture rolls back each
+request's database transaction; the concurrent-registration case removes its
+unique temporary record after verification. Do not point `TEST_DATABASE_URL`
+at a development or production database. Start the isolated Compose test database:
 
 ```powershell
+docker compose --profile integration-test up -d test-db
+$env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only@127.0.0.1:5433/projectflow_test"
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .
 ```
 
-Future PostgreSQL integration tests must use a dedicated database configured
-with a separate `TEST_DATABASE_URL`, never `DATABASE_URL`. That database should
-be disposable and isolated from development and production data; integration
-fixtures should apply migrations to it before the tests run.
+Pytest validates that this URL targets PostgreSQL, uses a distinct database,
+and ends in `_test`; it applies all Alembic migrations before integration
+tests run. When finished, clear the variable and remove only the test service:
+
+```powershell
+Remove-Item Env:TEST_DATABASE_URL
+docker compose --profile integration-test rm -sf test-db
+```
+
+The test database service has no persistent volume and is isolated from the
+normal application database service.
+
+## Authentication API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/auth/register` | Register with `email`, `full_name`, and a 12–128 character password. Returns 201 and a safe user profile; duplicate emails return 409. |
+| `POST` | `/api/v1/auth/login` | Verify email/password and return an access token. Invalid credentials and inactive accounts return the same 401 response. |
+| `GET` | `/api/v1/users/me` | Return the authenticated user's profile. |
+| `PATCH` | `/api/v1/users/me` | Update `email` and/or `full_name`; protected/unknown fields are rejected. |
+| `POST` | `/api/v1/users/me/change-password` | Verify `current_password`, set `new_password`, and revoke existing access tokens. |
+
+Example registration:
+
+```json
+{
+  "email": "alice@example.com",
+  "full_name": "Alice Example",
+  "password": "a-long-unique-password"
+}
+```
+
+Example login response:
+
+```json
+{
+  "access_token": "<signed JWT>",
+  "token_type": "bearer"
+}
+```
+
+Example profile update:
+
+```json
+{
+  "full_name": "Alice Updated",
+  "email": "alice.new@example.com"
+}
+```
+
+Example password change:
+
+```json
+{
+  "current_password": "a-long-unique-password",
+  "new_password": "another-long-unique-password"
+}
+```
+
+Swagger at `/docs` advertises the HTTP Bearer security scheme. Use **Authorize**
+and enter the access token (without a `Bearer ` prefix) to call `/api/v1/users/me`.
+The token is a short-lived access token only; refresh tokens are not implemented.
+
+## Security assumptions and limitations
+
+- Production and other non-development environments must provide a
+  cryptographically secure `JWT_SECRET` of at least 256 bits (32 UTF-8 bytes).
+  There is no committed or predictable production key.
+- Development's automatic secret is ephemeral and invalidates tokens on process
+  restart. Use a generated, private environment variable when stable local
+  tokens are needed.
+- Passwords are never stored or included in validation errors. Validation
+  error output does not echo request input. Login errors do not reveal whether
+  an email exists.
+- Email uniqueness is enforced in PostgreSQL, including concurrent inserts.
+- This stage does not include email verification, account recovery, refresh
+  tokens, rate limiting, MFA, workspace authorization, or role claims. Those
+  require separate design and later stages.
 
 ## Current implementation status
 
-**Stage 1 complete in scope:** application factory and lifespan, versioned
-health/readiness routes, environment configuration, PostgreSQL session
-infrastructure, Alembic empty baseline, consistent errors, safe logging,
-Docker configuration, and foundation tests.
+**Stage 1 and Stage 2 complete in scope:** application factory and lifespan,
+versioned health/readiness routes, PostgreSQL infrastructure, Alembic user
+migration, centralized errors, safe logging, Docker configuration, registration,
+login, bearer authentication, safe user profile updates, password changes, and
+PostgreSQL-backed authentication tests.
 
-**Not implemented:** authentication, workspaces, projects, tasks, comments,
-business models, or business endpoints. These are reserved for later stages.
+**Not implemented:** workspaces, projects, tasks, comments, workspace
+authorization, refresh tokens, and other later-stage functionality.
 
 ## Architectural decisions and trade-offs
 
@@ -165,10 +281,10 @@ business models, or business endpoints. These are reserved for later stages.
   iteration simple and match the requested transaction model.
 - The database dependency owns session lifecycle, not transaction commits, so
   transaction boundaries remain explicit in future services.
-- The no-op migration creates a valid Alembic head for container startup while
-  leaving the schema free of premature domain assumptions.
-- Unit tests mock database sessions; this keeps the default test suite
-  deterministic. PostgreSQL-specific behavior belongs in future integration
-  tests against a separately provisioned PostgreSQL database, not SQLite.
+- The no-op first migration preserves the original history; the next revision
+  creates only the users table.
+- Authentication integration tests use a separate PostgreSQL database rather
+  than SQLite so UUIDs, constraints, transactions, and concurrency behavior
+  match production.
 - The Compose credentials are deliberately convenient local defaults, not
   production secrets. Production deployments must inject their own values.
