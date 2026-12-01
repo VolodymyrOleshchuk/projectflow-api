@@ -6,13 +6,13 @@ from sqlalchemy import create_engine, pool
 
 from alembic import context
 from app.core.config import get_settings
-from app.models.user import User
+from app.models import Base
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-target_metadata = User.metadata
+target_metadata = Base.metadata
 
 
 def _database_url() -> str:

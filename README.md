@@ -1,10 +1,11 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stage 1 (Project Foundation) and Stage 2
-(User Management and JWT Authentication)**. It provides registration, login,
-authenticated self-service profiles, and password changes. Workspaces, projects,
-tasks, and comments are not implemented yet.
+stages. This repository contains **Stage 1 (Project Foundation), Stage 2 (User
+Management and JWT Authentication), and Stage 3 (Workspaces and Membership
+Authorization)**. It provides registration/login, authenticated profiles,
+workspace CRUD, membership management, and database-backed workspace roles.
+Projects, tasks, and comments are not implemented yet.
 
 ## Technology stack
 
@@ -23,7 +24,9 @@ The application is a modular monolith. `app/api` owns versioned HTTP routes;
 `app/core` contains configuration, database infrastructure, errors, logging,
 and security primitives. Pydantic request/response schemas define public
 contracts, API routes delegate business rules and transaction boundaries to
-services, and repositories encapsulate SQLAlchemy queries.
+services, and repositories encapsulate SQLAlchemy queries. Workspace membership
+is represented by an association model so roles and their constraints belong
+to the database rather than the JWT.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
@@ -55,14 +58,14 @@ Uvicorn access logging is disabled to avoid logging sensitive query strings.
 
 ```text
 app/
-  api/v1/          Versioned health, authentication, and user routes
+  api/v1/          Versioned health, auth, user, workspace, and member routes
   core/            Settings, database, errors, logging, password/JWT helpers
-  dependencies/    Database session and bearer authentication
-  models/          SQLAlchemy base and User model
-  repositories/    User database queries
-  schemas/         Authentication, user, and shared response schemas
-  services/        Authentication and user business rules
-tests/             Foundation tests and PostgreSQL auth integration tests
+  dependencies/    Database session, bearer auth, and workspace permissions
+  models/          SQLAlchemy base, User, Workspace, and WorkspaceMember
+  repositories/    User, workspace, and membership database queries
+  schemas/         Authentication, user, workspace, and member contracts
+  services/        Auth, user, workspace, and membership business rules
+tests/             Foundation and PostgreSQL integration tests
 alembic/            Migration environment and versioned schema history
 ```
 
@@ -151,7 +154,10 @@ constructed using the database service name `db`.
 ## Alembic migrations
 
 The initial `0001_initial` revision is empty. `0002_create_users` creates the
-user table and constraints. Run the existing migrations with:
+user table and constraints; `0003_create_workspaces` creates workspaces and
+membership tables with a constrained role, composite membership key, a
+single-owner partial unique index, and foreign-key delete behavior. Run all
+migrations with:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -166,7 +172,8 @@ it:
 ```
 
 `Base.metadata.create_all()` is not used. All schema changes must be managed
-through Alembic revisions.
+through Alembic revisions. Revision `0003_create_workspaces` creates workspaces
+and their workspace-member association.
 
 ## Tests and linting
 
@@ -206,6 +213,63 @@ normal application database service.
 | `GET` | `/api/v1/users/me` | Return the authenticated user's profile. |
 | `PATCH` | `/api/v1/users/me` | Update `email` and/or `full_name`; protected/unknown fields are rejected. |
 | `POST` | `/api/v1/users/me/change-password` | Verify `current_password`, set `new_password`, and revoke existing access tokens. |
+| `POST` | `/api/v1/workspaces` | Create a workspace; creator is assigned the owner role atomically. |
+| `GET` | `/api/v1/workspaces` | List only the caller's workspaces and current role. |
+| `GET` | `/api/v1/workspaces/{workspace_id}` | Get workspace details as a current member. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}` | Update name/description; owner only. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}` | Delete workspace and its memberships; owner only. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/members` | List safe member profiles; members only. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/members` | Add an existing active user by email; owner/admin rules apply. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | Change a non-owner's role; owner only. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | Remove a member according to role; owner/admin rules apply. |
+
+Workspace creation example:
+
+```json
+{
+  "name": "Engineering",
+  "description": "Product engineering team"
+}
+```
+
+Add an already registered user:
+
+```json
+{
+  "email": "bob@example.com",
+  "role": "member"
+}
+```
+
+Workspace responses include `current_user_role`; member responses include the
+member's safe profile and role. Password fields, token versions, and membership
+secrets are not returned.
+
+### Workspace authorization model
+
+Roles are read from `workspace_members` on every protected request. Tokens do
+not carry workspace roles. This means role changes and membership removals take
+effect immediately without waiting for token expiry.
+
+| Action | Owner | Admin | Member |
+| --- | --- | --- | --- |
+| View workspace and list members | Yes | Yes | Yes |
+| Add a regular member | Yes | Yes | No |
+| Add an administrator | Yes | No | No |
+| Change a non-owner member role | Yes | No | No |
+| Remove a regular member | Yes | Yes | No |
+| Remove/change another admin | Yes | No | No |
+| Update or delete workspace | Yes | No | No |
+| Transfer or remove owner | No | No | No |
+
+Adding a member requires an existing active ProjectFlow account. Email
+verification and invitation delivery are not part of this stage. Users who are
+not members receive the same 404 response for a workspace that is absent or
+inaccessible; authenticated members with insufficient privileges receive 403.
+Workspace mutation services lock the workspace and re-check the actor's current
+membership within the write transaction, so route-level checks are not the sole
+authorization boundary. Workspace deletion cascades only workspace membership
+records; user accounts remain intact.
 
 Example registration:
 
@@ -266,11 +330,12 @@ The token is a short-lived access token only; refresh tokens are not implemented
 
 ## Current implementation status
 
-**Stage 1 and Stage 2 complete in scope:** application factory and lifespan,
-versioned health/readiness routes, PostgreSQL infrastructure, Alembic user
-migration, centralized errors, safe logging, Docker configuration, registration,
-login, bearer authentication, safe user profile updates, password changes, and
-PostgreSQL-backed authentication tests.
+**Stage 1, Stage 2, and Stage 3 implemented:** application factory and lifespan,
+versioned health/readiness routes, PostgreSQL infrastructure, Alembic user and
+workspace migrations, centralized errors, safe logging, Docker configuration,
+registration/login, bearer authentication, safe user profiles and password
+changes, workspace CRUD, membership management, database-backed owner/admin/
+member authorization, and PostgreSQL-backed integration tests.
 
 **Not implemented:** workspaces, projects, tasks, comments, workspace
 authorization, refresh tokens, and other later-stage functionality.
@@ -281,10 +346,14 @@ authorization, refresh tokens, and other later-stage functionality.
   iteration simple and match the requested transaction model.
 - The database dependency owns session lifecycle, not transaction commits, so
   transaction boundaries remain explicit in future services.
-- The no-op first migration preserves the original history; the next revision
-  creates only the users table.
+- The no-op first migration preserves the original history; later revisions
+  add users and workspaces without rewriting prior migration history.
 - Authentication integration tests use a separate PostgreSQL database rather
   than SQLite so UUIDs, constraints, transactions, and concurrency behavior
   match production.
+- Workspace roles are authoritative in PostgreSQL. A partial unique index
+  prevents multiple owners, while application services prevent normal role
+  changes from removing or replacing the owner. Membership operations serialize
+  writes by locking the workspace row before membership rows.
 - The Compose credentials are deliberately convenient local defaults, not
   production secrets. Production deployments must inject their own values.

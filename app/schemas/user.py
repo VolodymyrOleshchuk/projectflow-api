@@ -1,6 +1,7 @@
 """Public user profile and update schemas."""
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import (
@@ -68,3 +69,9 @@ class ChangePasswordRequest(BaseModel):
 
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=12, max_length=128)
+
+
+class PasswordChangeResponse(BaseModel):
+    """Password change confirmation."""
+
+    status: Literal["ok"] = "ok"
