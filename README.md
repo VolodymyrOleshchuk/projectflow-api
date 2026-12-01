@@ -1,11 +1,11 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stages 1–4** of ProjectFlow: the foundation,
-authentication, workspaces and RBAC, and workspace-scoped project management.
-It provides registration/login, authenticated profiles, workspace and project
-CRUD, and database-backed workspace/project authorization. Tasks and comments
-are not implemented yet.
+stages. This repository contains **Stages 1–5** of ProjectFlow: the foundation,
+authentication, workspaces and RBAC, workspace-scoped project management, and
+project-scoped task management. It provides registration/login, authenticated
+profiles, workspace/project/task CRUD, and database-backed authorization.
+Comments are not implemented yet.
 
 ## Technology stack
 
@@ -25,15 +25,16 @@ The application is a modular monolith. `app/api` owns versioned HTTP routes;
 and security primitives. Pydantic request/response schemas define public
 contracts, API routes delegate business rules and transaction boundaries to
 services, and repositories encapsulate SQLAlchemy queries. Workspace and
-project membership are association models; workspace roles and project
-assignments are authoritative in PostgreSQL rather than JWT claims.
+project membership are association models; workspace roles, project access,
+and task assignees are checked against PostgreSQL rather than JWT claims.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
 should use an explicit `with session.begin():` boundary; read-only operations
 do not commit. The dependency does not commit implicitly. Alembic is the sole
 schema management mechanism. Revision `0004_create_projects` adds project and
-project-assignment tables without rewriting prior migration history.
+project-assignment tables; `0005_create_tasks` adds tasks with
+workspace-consistent project references.
 
 Passwords are hashed using pwdlib's recommended Argon2id configuration.
 Unknown login emails perform a dummy hash verification and all invalid or
@@ -58,13 +59,13 @@ Uvicorn access logging is disabled to avoid logging sensitive query strings.
 
 ```text
 app/
-  api/v1/          Versioned health, auth, user, workspace, project, and member routes
+  api/v1/          Versioned health, auth, user, workspace, project, member, and task routes
   core/            Settings, database, errors, logging, password/JWT helpers
   dependencies/    Database session, bearer auth, and workspace permissions
-  models/          User, Workspace, WorkspaceMember, Project, ProjectMember
-  repositories/    User, workspace, project, and membership queries
-  schemas/         Authentication, user, workspace, project, and member contracts
-  services/        Auth, user, workspace, project, and membership rules
+  models/          User, Workspace, WorkspaceMember, Project, ProjectMember, Task
+  repositories/    User, workspace, project, membership, and task queries
+  schemas/         Authentication, user, workspace, project, member, and task contracts
+  services/        Auth, user, workspace, project, membership, and task rules
 tests/             Foundation and PostgreSQL integration tests
 alembic/            Migration environment and versioned schema history
 ```
@@ -155,7 +156,11 @@ constructed using the database service name `db`.
 
 The initial `0001_initial` revision is empty. `0002_create_users` creates the
 user table; `0003_create_workspaces` adds workspaces and constrained workspace
-memberships; `0004_create_projects` adds projects and project assignments.
+memberships; `0004_create_projects` adds projects and project assignments;
+`0005_create_tasks` adds scoped tasks and their indexes. Tasks reference a
+project using the composite `(workspace_id, project_id)` foreign key and are
+deleted when that project is deleted. Downgrade revision 0005 removes only the
+task table and its indexes.
 Revision 0004 includes status/date/length checks, workspace-scoped listing
 indexes, and composite foreign keys that make cross-workspace assignments
 impossible. Run all migrations with:
@@ -178,13 +183,14 @@ through Alembic revisions.
 ## Tests and linting
 
 The health checks use controlled session stand-ins. Authentication, workspace,
-and project tests use PostgreSQL and apply Alembic migrations to a separate
+project, and task tests use PostgreSQL and apply Alembic migrations to a separate
 database whose name must end in `_test`. They never use SQLite. Request tests
 roll back their database transaction; concurrency tests use uniquely named
 records and explicitly remove them afterward. Coverage includes project
 pagination and isolation, database constraints, duplicate assignment races,
-workspace-membership cascade, and workspace-removal/project-write locking. Do
-not point `TEST_DATABASE_URL` at a development or production database. Start the
+workspace-membership cascade, workspace-removal/project-write locking, task
+authorization, assignment cleanup, task constraints, and concurrent revocation
+checks. Do not point `TEST_DATABASE_URL` at a development or production database. Start the
 isolated Compose test database:
 
 ```powershell
@@ -217,7 +223,7 @@ $env:DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only
 try {
     .\.venv\Scripts\alembic.exe check
     if ($LASTEXITCODE -ne 0) { throw "Alembic metadata check failed" }
-    .\.venv\Scripts\alembic.exe downgrade 0003_create_workspaces
+    .\.venv\Scripts\alembic.exe downgrade 0004_create_projects
     if ($LASTEXITCODE -ne 0) { throw "Migration downgrade failed" }
     .\.venv\Scripts\alembic.exe upgrade head
     if ($LASTEXITCODE -ne 0) { throw "Migration upgrade failed" }
@@ -257,6 +263,14 @@ try {
 | `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members` | List safe assigned-user profiles if the project is readable. |
 | `POST` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members` | Assign an active workspace member; owner/admin only. |
 | `DELETE` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members/{user_id}` | Remove project assignment only; owner/admin only. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks` | Create a task; owner/admin only. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks` | List tasks in a readable project; paginated. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}` | Read a task only through its workspace and project. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}` | Update title, description, or due date; owner/admin only. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}` | Delete one task; owner/admin only. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/assignment` | Assign or unassign; owner/admin only. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/status` | Change status; owner/admin or the assigned member. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/priority` | Change priority; owner/admin only. |
 
 Workspace creation example:
 
@@ -397,6 +411,76 @@ project assignment access directly in SQL. Project creation and membership
 changes are atomic; the database uniqueness constraint is the final defense
 against concurrent duplicate assignments.
 
+### Tasks and task assignments
+
+Tasks belong to exactly one project and workspace. Titles are required,
+trimmed, limited to 200 characters, and cannot be blank; descriptions are
+optional and limited to 5,000 characters. Due dates are optional. New tasks
+default to `todo` status and `medium` priority.
+
+Supported statuses: `todo`, `in_progress`, `review`, `done`. Supported
+priorities: `low`, `medium`, `high`, `urgent`. Any valid status may transition
+to any other valid status; no additional workflow state machine is imposed.
+
+Example task creation:
+
+```json
+{
+  "title": "Review release notes",
+  "description": "Check the final wording",
+  "status": "todo",
+  "priority": "high",
+  "due_date": "2027-01-15",
+  "assigned_to": "00000000-0000-0000-0000-000000000004"
+}
+```
+
+Send `{"assigned_to": null}` to the assignment endpoint to explicitly unassign
+a task. The general update endpoint accepts only `title`, `description`, and
+`due_date`; status, priority, assignment, project, workspace, and creator fields
+cannot be changed there. Task responses include the creator UUID for audit,
+but never accept it from the caller.
+
+Task listing uses limit/offset pagination (default limit 20, maximum 100),
+ordered newest-first by creation timestamp with task UUID as a stable
+tie-breaker. Search, advanced filters, and caller-selected sorting are reserved
+for later work.
+
+| Task action | Owner | Admin | Member |
+| --- | --- | --- | --- |
+| Create, update details, assign/unassign, change priority, delete | Yes | Yes | No |
+| List/read tasks in a project | All workspace projects | All workspace projects | Assigned projects only |
+| Change task status | Any accessible task | Any accessible task | Only tasks assigned to self in an assigned project |
+| Assign a workspace owner/admin | Yes | Yes | No |
+| Assign a regular member | If the member has project access | If the member has project access | No |
+
+Assignees must be active workspace members. A regular member must also have an
+explicit project assignment; a workspace owner or admin already has project
+access and does not need a separate project assignment. The service validates
+these changing authorization facts inside the transaction. PostgreSQL enforces
+that each task's `(workspace_id, project_id)` references a project in that
+workspace, validates task status and priority values, rejects blank titles,
+and cascades project/workspace deletion to tasks. PostgreSQL does not encode the
+conditional active-member/project-access assignee rule; task services enforce
+it while holding the workspace write lock.
+
+Removing a workspace membership clears that user's assignments only in that
+workspace, in the same transaction. Removing an explicit project assignment
+clears tasks for that user and project. Demoting an owner/admin to a regular
+member clears assignments only in projects where the user lacks explicit
+project access. In all cases tasks and their creator audit fields are preserved;
+unrelated workspaces are unaffected. Task writes lock the workspace, then the
+project, then the task and assignment-dependent rows, and recheck current
+database roles before mutating. Membership revocation uses the same workspace
+lock, preventing concurrent writes from leaving stale assignments.
+
+Task indexes are scoped to actual access patterns: workspace/project plus
+creation time and task ID support list pagination and project cascades;
+workspace/assignee supports scoped reassignment cleanup; and workspace/project
+composite indexes cover status, priority, and due-date lookups. A creator index
+supports the restrictive user foreign key. Separate single-column indexes are
+avoided where these scoped indexes already cover the query.
+
 Example registration:
 
 ```json
@@ -452,16 +536,18 @@ The token is a short-lived access token only; refresh tokens are not implemented
 - Email uniqueness is enforced in PostgreSQL, including concurrent inserts.
 - Email verification, account recovery, refresh tokens, rate limiting, and MFA
   are not implemented.
-- Advanced project filtering, tasks, and comments are reserved for later stages.
+- Comments, advanced filtering/search/sorting, and refresh tokens are reserved
+  for later work.
 
 ## Current implementation status
 
-**Stages 1–4 implemented:** application foundation, PostgreSQL/Alembic setup,
-authentication, workspaces and RBAC, project CRUD, project memberships,
-workspace-scoped authorization, pagination, and PostgreSQL integration tests.
+**Stages 1–5 implemented:** application foundation, PostgreSQL/Alembic setup,
+authentication, workspaces and RBAC, project CRUD and memberships, task CRUD,
+task assignment integrity, workspace-scoped authorization, pagination, and
+PostgreSQL integration tests.
 
-**Not implemented:** tasks, comments, advanced project filtering, refresh
-tokens, and other later-stage functionality.
+**Not implemented:** comments, advanced search/filter/sorting, refresh tokens,
+and other later-stage functionality.
 
 ## Architectural decisions and trade-offs
 
@@ -470,7 +556,7 @@ tokens, and other later-stage functionality.
 - The database dependency owns session lifecycle, not transaction commits, so
   transaction boundaries remain explicit in future services.
 - The no-op first migration preserves the original history; later revisions add
-  users, workspaces, and projects without rewriting prior migration history.
+  users, workspaces, projects, and tasks without rewriting prior history.
 - Authentication integration tests use a separate PostgreSQL database rather
   than SQLite so UUIDs, constraints, transactions, and concurrency behavior
   match production.
@@ -485,5 +571,8 @@ tokens, and other later-stage functionality.
 - Project creator and workspace references use restrictive/cascading delete
   behavior respectively: deleting a workspace removes its projects, while a
   project or workspace deletion never deletes users.
+- Task assignee eligibility depends on a current workspace role and, for regular
+  members, an explicit project assignment. The service revalidates it under the
+  workspace lock and atomically unassigns tasks when that access is revoked.
 - The Compose credentials are deliberately convenient local defaults, not
   production secrets. Production deployments must inject their own values.

@@ -10,6 +10,7 @@ from app.models.project_member import ProjectMember
 from app.models.user import User
 from app.repositories.project import ProjectRepository
 from app.repositories.project_member import ProjectMemberRepository
+from app.repositories.task import TaskRepository
 from app.repositories.user import UserRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.services.project_access import (
@@ -45,6 +46,7 @@ class ProjectMembershipService:
         self.session = session
         self.projects = ProjectRepository(session)
         self.project_members = ProjectMemberRepository(session)
+        self.tasks = TaskRepository(session)
         self.workspace_members = WorkspaceMemberRepository(session)
         self.users = UserRepository(session)
 
@@ -135,6 +137,11 @@ class ProjectMembershipService:
             require_roles(actor_membership, ("owner", "admin"))
             if self.projects.lock_by_id(workspace_id, project_id) is None:
                 raise project_not_found()
+            self.tasks.unassign_user_from_project(
+                workspace_id,
+                project_id,
+                target_user_id,
+            )
             assignment = self.project_members.get(
                 workspace_id,
                 project_id,

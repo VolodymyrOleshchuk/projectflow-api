@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ApplicationError
 from app.models.user import User
 from app.models.workspace_member import WorkspaceMember
+from app.repositories.task import TaskRepository
 from app.repositories.user import UserRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.member import ManagedWorkspaceRole, MemberCreate
@@ -49,6 +50,7 @@ class MembershipService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.members = WorkspaceMemberRepository(session)
+        self.tasks = TaskRepository(session)
         self.users = UserRepository(session)
 
     def list_members(
@@ -130,8 +132,14 @@ class MembershipService:
             if target_membership.role == "owner":
                 raise workspace_forbidden()
 
+            was_manager = target_membership.role in ("owner", "admin")
             target_membership.role = role
             self.session.flush()
+            if was_manager and role == "member":
+                self.tasks.unassign_user_without_project_access(
+                    workspace_id,
+                    target_user_id,
+                )
             target_user = self.users.get_by_id(target_user_id)
             if target_user is None:
                 raise workspace_member_not_found()
@@ -163,6 +171,7 @@ class MembershipService:
             if actor_membership.role == "admin" and target_membership.role != "member":
                 raise workspace_forbidden()
 
+            self.tasks.unassign_user_from_workspace(workspace_id, target_user_id)
             self.session.delete(target_membership)
             self.session.flush()
 

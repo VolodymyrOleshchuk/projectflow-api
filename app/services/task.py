@@ -1,0 +1,318 @@
+"""Task business rules, authorization, and transaction boundaries."""
+
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import ApplicationError
+from app.models.task import Task
+from app.models.user import User
+from app.repositories.project import ProjectRepository
+from app.repositories.project_member import ProjectMemberRepository
+from app.repositories.task import TaskRepository
+from app.repositories.user import UserRepository
+from app.repositories.workspace_member import WorkspaceMemberRepository
+from app.schemas.task import (
+    TaskCreate,
+    TaskPriority,
+    TaskStatus,
+    TaskUpdate,
+)
+from app.services.project_access import (
+    project_not_found,
+    require_project_access,
+)
+from app.services.workspace_access import (
+    lock_workspace_and_actor,
+    require_roles,
+)
+
+
+def task_not_found() -> ApplicationError:
+    """Hide missing and out-of-scope task identifiers uniformly."""
+    return ApplicationError(
+        status_code=404,
+        code="TASK_NOT_FOUND",
+        message="Task was not found",
+    )
+
+
+def task_forbidden() -> ApplicationError:
+    """Return a generic error for insufficient task permissions."""
+    return ApplicationError(
+        status_code=403,
+        code="TASK_FORBIDDEN",
+        message="You are not allowed to perform this task operation",
+    )
+
+
+def task_assignee_not_eligible() -> ApplicationError:
+    """Avoid disclosing whether an unrelated user account exists."""
+    return ApplicationError(
+        status_code=400,
+        code="TASK_ASSIGNEE_NOT_ELIGIBLE",
+        message="The selected user cannot be assigned to this task",
+    )
+
+
+class TaskService:
+    """Manage tasks while preserving workspace and project authorization."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.tasks = TaskRepository(session)
+        self.projects = ProjectRepository(session)
+        self.workspace_members = WorkspaceMemberRepository(session)
+        self.project_members = ProjectMemberRepository(session)
+        self.users = UserRepository(session)
+
+    def create(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        actor_id: UUID,
+        request: TaskCreate,
+    ) -> Task:
+        """Create a manager-owned task, validating any requested assignee."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            require_roles(actor_membership, ("owner", "admin"))
+            if self.projects.lock_by_id(workspace_id, project_id) is None:
+                raise project_not_found()
+            if request.assigned_to is not None:
+                self._require_eligible_assignee(
+                    workspace_id,
+                    project_id,
+                    request.assigned_to,
+                )
+            return self.tasks.add(
+                Task(
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    title=request.title,
+                    description=request.description,
+                    status=request.status,
+                    priority=request.priority,
+                    due_date=request.due_date,
+                    assigned_to=request.assigned_to,
+                    created_by=actor_id,
+                )
+            )
+
+    def list_for_user(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        actor_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[Task], int]:
+        """List tasks only after database-backed access to their project."""
+        with self.session.begin():
+            require_project_access(
+                self.session,
+                workspace_id,
+                project_id,
+                actor_id,
+            )
+            return self.tasks.list_for_project(
+                workspace_id,
+                project_id,
+                limit=limit,
+                offset=offset,
+            )
+
+    def get_for_user(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+    ) -> Task:
+        """Read a task only after verifying all three resource identifiers."""
+        with self.session.begin():
+            require_project_access(
+                self.session,
+                workspace_id,
+                project_id,
+                actor_id,
+            )
+            task = self.tasks.get_for_project(workspace_id, project_id, task_id)
+            if task is None:
+                raise task_not_found()
+            return task
+
+    def update(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+        changes: TaskUpdate,
+    ) -> Task:
+        """Update only editable task fields under the workspace write lock."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            require_roles(actor_membership, ("owner", "admin"))
+            self._lock_project(workspace_id, project_id)
+            task = self._lock_task(workspace_id, project_id, task_id)
+            for field, value in changes.model_dump(exclude_unset=True).items():
+                setattr(task, field, value)
+            self.session.flush()
+            return task
+
+    def change_assignment(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+        assigned_to: UUID | None,
+    ) -> Task:
+        """Assign or unassign a task after validating current project access."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            require_roles(actor_membership, ("owner", "admin"))
+            self._lock_project(workspace_id, project_id)
+            task = self._lock_task(workspace_id, project_id, task_id)
+            if assigned_to is not None:
+                self._require_eligible_assignee(
+                    workspace_id,
+                    project_id,
+                    assigned_to,
+                )
+            task.assigned_to = assigned_to
+            self.session.flush()
+            return task
+
+    def change_status(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+        status: TaskStatus,
+    ) -> Task:
+        """Allow members to change only their own assigned tasks' status."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            self._lock_project(workspace_id, project_id)
+            require_project_access(
+                self.session,
+                workspace_id,
+                project_id,
+                actor_id,
+            )
+            task = self._lock_task(workspace_id, project_id, task_id)
+            if actor_membership.role == "member":
+                if task.assigned_to != actor_id:
+                    raise task_forbidden()
+            elif actor_membership.role not in ("owner", "admin"):
+                raise task_forbidden()
+            task.status = status
+            self.session.flush()
+            return task
+
+    def change_priority(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+        priority: TaskPriority,
+    ) -> Task:
+        """Change priority only for a current workspace owner or admin."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            require_roles(actor_membership, ("owner", "admin"))
+            self._lock_project(workspace_id, project_id)
+            task = self._lock_task(workspace_id, project_id, task_id)
+            task.priority = priority
+            self.session.flush()
+            return task
+
+    def delete(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+    ) -> None:
+        """Delete a task without cascading to users or parent resources."""
+        with self.session.begin():
+            _, actor_membership = lock_workspace_and_actor(
+                self.session,
+                workspace_id,
+                actor_id,
+            )
+            require_roles(actor_membership, ("owner", "admin"))
+            self._lock_project(workspace_id, project_id)
+            task = self._lock_task(workspace_id, project_id, task_id)
+            self.session.delete(task)
+            self.session.flush()
+
+    def _lock_project(self, workspace_id: UUID, project_id: UUID) -> None:
+        if self.projects.lock_by_id(workspace_id, project_id) is None:
+            raise project_not_found()
+
+    def _lock_task(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+    ) -> Task:
+        task = self.tasks.get_for_project(
+            workspace_id,
+            project_id,
+            task_id,
+            for_update=True,
+        )
+        if task is None:
+            raise task_not_found()
+        return task
+
+    def _require_eligible_assignee(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        user_id: UUID,
+    ) -> User:
+        membership = self.workspace_members.get(
+            workspace_id,
+            user_id,
+            for_update=True,
+        )
+        user = self.users.get_by_id(user_id)
+        if membership is None or user is None or not user.is_active:
+            raise task_assignee_not_eligible()
+        if membership.role not in ("owner", "admin"):
+            project_assignment = self.project_members.get(
+                workspace_id,
+                project_id,
+                user_id,
+                for_update=True,
+            )
+            if project_assignment is None:
+                raise task_assignee_not_eligible()
+        return user

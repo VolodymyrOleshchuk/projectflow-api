@@ -18,6 +18,7 @@ from app.models.base import Base
 
 if TYPE_CHECKING:
     from app.models.project import Project
+    from app.models.task import Task
     from app.models.workspace import Workspace
     from app.models.workspace_member import WorkspaceMember
 
@@ -74,5 +75,15 @@ class User(Base):
     created_projects: Mapped[list["Project"]] = relationship(
         back_populates="creator",
         foreign_keys="Project.created_by",
+        passive_deletes="all",
+    )
+    assigned_tasks: Mapped[list["Task"]] = relationship(
+        back_populates="assignee",
+        foreign_keys="Task.assigned_to",
+        passive_deletes="all",
+    )
+    created_tasks: Mapped[list["Task"]] = relationship(
+        back_populates="creator",
+        foreign_keys="Task.created_by",
         passive_deletes="all",
     )

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
 if TYPE_CHECKING:
+    from app.models.task import Task
     from app.models.user import User
     from app.models.workspace import Workspace
 
@@ -109,3 +110,7 @@ class Project(Base):
 
     workspace: Mapped["Workspace"] = relationship(back_populates="projects")
     creator: Mapped["User"] = relationship(back_populates="created_projects")
+    tasks: Mapped[list["Task"]] = relationship(
+        back_populates="project",
+        passive_deletes="all",
+    )
