@@ -1,14 +1,20 @@
 """PostgreSQL integration tests for workspace and membership access."""
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from sqlalchemy import delete
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.exceptions import ApplicationError
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
+from app.schemas.member import MemberCreate
+from app.services.membership import MembershipService
 
 PASSWORD = "correct-horse-battery-42"
 
@@ -415,3 +421,149 @@ def test_workspace_delete_removes_memberships_but_not_users(
     assert db_session.get(Workspace, workspace_id) is None
     assert db_session.get(WorkspaceMember, (workspace_id, owner_id)) is None
     assert db_session.get(WorkspaceMember, (workspace_id, member_id)) is None
+
+
+def test_member_cannot_promote_self(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    member_id, member_token = create_account(auth_client, "member@example.com")
+    workspace_id = create_workspace(auth_client, owner_token).json()["id"]
+    assert (
+        add_member(
+            auth_client,
+            owner_token,
+            workspace_id,
+            "member@example.com",
+        ).status_code
+        == 201
+    )
+
+    add_self_as_admin = auth_client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        headers=auth(member_token),
+        json={"email": "member@example.com", "role": "admin"},
+    )
+    promote_self = auth_client.patch(
+        f"/api/v1/workspaces/{workspace_id}/members/{member_id}",
+        headers=auth(member_token),
+        json={"role": "admin"},
+    )
+
+    assert add_self_as_admin.status_code == promote_self.status_code == 403
+
+
+def test_membership_mutations_cannot_cross_workspace_boundaries(
+    auth_client: TestClient,
+) -> None:
+    _, first_owner_token = create_account(auth_client, "first@example.com")
+    _, second_owner_token = create_account(auth_client, "second@example.com")
+    target_id, _ = create_account(auth_client, "target@example.com")
+    first_workspace_id = create_workspace(
+        auth_client,
+        first_owner_token,
+        "First",
+    ).json()["id"]
+    second_workspace_id = create_workspace(
+        auth_client,
+        second_owner_token,
+        "Second",
+    ).json()["id"]
+    assert (
+        add_member(
+            auth_client,
+            second_owner_token,
+            second_workspace_id,
+            "target@example.com",
+        ).status_code
+        == 201
+    )
+
+    change_in_other_workspace = auth_client.patch(
+        f"/api/v1/workspaces/{first_workspace_id}/members/{target_id}",
+        headers=auth(first_owner_token),
+        json={"role": "admin"},
+    )
+    remove_from_other_workspace = auth_client.delete(
+        f"/api/v1/workspaces/{first_workspace_id}/members/{target_id}",
+        headers=auth(first_owner_token),
+    )
+    second_workspace_members = auth_client.get(
+        f"/api/v1/workspaces/{second_workspace_id}/members",
+        headers=auth(second_owner_token),
+    )
+
+    assert change_in_other_workspace.status_code == 404
+    assert remove_from_other_workspace.status_code == 404
+    target = next(
+        member
+        for member in second_workspace_members.json()
+        if member["user_id"] == str(target_id)
+    )
+    assert target["role"] == "member"
+
+
+def test_concurrent_duplicate_workspace_membership_creation_conflicts(
+    test_engine: Engine,
+) -> None:
+    suffix = uuid4().hex
+    owner_email = f"owner-{suffix}@example.com"
+    target_email = f"target-{suffix}@example.com"
+    factory = sessionmaker(test_engine, expire_on_commit=False)
+    with factory.begin() as session:
+        owner = User(
+            email=owner_email,
+            full_name="Concurrent Owner",
+            hashed_password="not-used-in-this-test",
+        )
+        target = User(
+            email=target_email,
+            full_name="Concurrent Target",
+            hashed_password="not-used-in-this-test",
+        )
+        session.add_all([owner, target])
+        session.flush()
+        workspace = Workspace(name=f"Concurrent {suffix}", created_by=owner.id)
+        session.add(workspace)
+        session.flush()
+        session.add(
+            WorkspaceMember(
+                workspace_id=workspace.id,
+                user_id=owner.id,
+                role="owner",
+            )
+        )
+        session.flush()
+        owner_id = owner.id
+        workspace_id = workspace.id
+        target_id = target.id
+
+    def add_target(_: int) -> int:
+        with factory() as session:
+            try:
+                MembershipService(session).add_member(
+                    workspace_id,
+                    owner_id,
+                    MemberCreate(email=target_email, role="member"),
+                )
+                return 201
+            except ApplicationError as error:
+                if error.status_code == 409:
+                    return 409
+                raise
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = sorted(executor.map(add_target, range(2)))
+        assert statuses == [201, 409]
+        with factory() as session:
+            membership = session.get(
+                WorkspaceMember,
+                (workspace_id, target_id),
+            )
+            assert membership is not None
+            assert membership.role == "member"
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(delete(Workspace).where(Workspace.id == workspace_id))
+            connection.execute(delete(User).where(User.id.in_((owner_id, target_id))))

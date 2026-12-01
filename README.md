@@ -1,11 +1,11 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stage 1 (Project Foundation), Stage 2 (User
-Management and JWT Authentication), and Stage 3 (Workspaces and Membership
-Authorization)**. It provides registration/login, authenticated profiles,
-workspace CRUD, membership management, and database-backed workspace roles.
-Projects, tasks, and comments are not implemented yet.
+stages. This repository contains **Stages 1–4** of ProjectFlow: the foundation,
+authentication, workspaces and RBAC, and workspace-scoped project management.
+It provides registration/login, authenticated profiles, workspace and project
+CRUD, and database-backed workspace/project authorization. Tasks and comments
+are not implemented yet.
 
 ## Technology stack
 
@@ -24,16 +24,16 @@ The application is a modular monolith. `app/api` owns versioned HTTP routes;
 `app/core` contains configuration, database infrastructure, errors, logging,
 and security primitives. Pydantic request/response schemas define public
 contracts, API routes delegate business rules and transaction boundaries to
-services, and repositories encapsulate SQLAlchemy queries. Workspace membership
-is represented by an association model so roles and their constraints belong
-to the database rather than the JWT.
+services, and repositories encapsulate SQLAlchemy queries. Workspace and
+project membership are association models; workspace roles and project
+assignments are authoritative in PostgreSQL rather than JWT claims.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
 should use an explicit `with session.begin():` boundary; read-only operations
 do not commit. The dependency does not commit implicitly. Alembic is the sole
-schema management mechanism. Migration `0002_create_users` adds only the user
-table.
+schema management mechanism. Revision `0004_create_projects` adds project and
+project-assignment tables without rewriting prior migration history.
 
 Passwords are hashed using pwdlib's recommended Argon2id configuration.
 Unknown login emails perform a dummy hash verification and all invalid or
@@ -58,13 +58,13 @@ Uvicorn access logging is disabled to avoid logging sensitive query strings.
 
 ```text
 app/
-  api/v1/          Versioned health, auth, user, workspace, and member routes
+  api/v1/          Versioned health, auth, user, workspace, project, and member routes
   core/            Settings, database, errors, logging, password/JWT helpers
   dependencies/    Database session, bearer auth, and workspace permissions
-  models/          SQLAlchemy base, User, Workspace, and WorkspaceMember
-  repositories/    User, workspace, and membership database queries
-  schemas/         Authentication, user, workspace, and member contracts
-  services/        Auth, user, workspace, and membership business rules
+  models/          User, Workspace, WorkspaceMember, Project, ProjectMember
+  repositories/    User, workspace, project, and membership queries
+  schemas/         Authentication, user, workspace, project, and member contracts
+  services/        Auth, user, workspace, project, and membership rules
 tests/             Foundation and PostgreSQL integration tests
 alembic/            Migration environment and versioned schema history
 ```
@@ -154,10 +154,11 @@ constructed using the database service name `db`.
 ## Alembic migrations
 
 The initial `0001_initial` revision is empty. `0002_create_users` creates the
-user table and constraints; `0003_create_workspaces` creates workspaces and
-membership tables with a constrained role, composite membership key, a
-single-owner partial unique index, and foreign-key delete behavior. Run all
-migrations with:
+user table; `0003_create_workspaces` adds workspaces and constrained workspace
+memberships; `0004_create_projects` adds projects and project assignments.
+Revision 0004 includes status/date/length checks, workspace-scoped listing
+indexes, and composite foreign keys that make cross-workspace assignments
+impossible. Run all migrations with:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -172,17 +173,19 @@ it:
 ```
 
 `Base.metadata.create_all()` is not used. All schema changes must be managed
-through Alembic revisions. Revision `0003_create_workspaces` creates workspaces
-and their workspace-member association.
+through Alembic revisions.
 
 ## Tests and linting
 
-The health checks use controlled session stand-ins. Authentication tests use
-PostgreSQL and apply Alembic migrations to a separate database whose name must
-end in `_test`. They never use SQLite and the test fixture rolls back each
-request's database transaction; the concurrent-registration case removes its
-unique temporary record after verification. Do not point `TEST_DATABASE_URL`
-at a development or production database. Start the isolated Compose test database:
+The health checks use controlled session stand-ins. Authentication, workspace,
+and project tests use PostgreSQL and apply Alembic migrations to a separate
+database whose name must end in `_test`. They never use SQLite. Request tests
+roll back their database transaction; concurrency tests use uniquely named
+records and explicitly remove them afterward. Coverage includes project
+pagination and isolation, database constraints, duplicate assignment races,
+workspace-membership cascade, and workspace-removal/project-write locking. Do
+not point `TEST_DATABASE_URL` at a development or production database. Start the
+isolated Compose test database:
 
 ```powershell
 docker compose --profile integration-test up -d test-db
@@ -204,6 +207,29 @@ docker compose --profile integration-test rm -sf test-db
 The test database service has no persistent volume and is isolated from the
 normal application database service.
 
+To check schema drift and exercise the new migration's downgrade/upgrade cycle,
+temporarily point Alembic at this disposable test database (restore any prior
+`DATABASE_URL` before running Pytest, whose safety check requires a distinct URL):
+
+```powershell
+$previousDatabaseUrl = $env:DATABASE_URL
+$env:DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only@127.0.0.1:5433/projectflow_test"
+try {
+    .\.venv\Scripts\alembic.exe check
+    if ($LASTEXITCODE -ne 0) { throw "Alembic metadata check failed" }
+    .\.venv\Scripts\alembic.exe downgrade 0003_create_workspaces
+    if ($LASTEXITCODE -ne 0) { throw "Migration downgrade failed" }
+    .\.venv\Scripts\alembic.exe upgrade head
+    if ($LASTEXITCODE -ne 0) { throw "Migration upgrade failed" }
+} finally {
+    if ($null -eq $previousDatabaseUrl) {
+        Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+    } else {
+        $env:DATABASE_URL = $previousDatabaseUrl
+    }
+}
+```
+
 ## Authentication API
 
 | Method | Path | Purpose |
@@ -222,6 +248,15 @@ normal application database service.
 | `POST` | `/api/v1/workspaces/{workspace_id}/members` | Add an existing active user by email; owner/admin rules apply. |
 | `PATCH` | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | Change a non-owner's role; owner only. |
 | `DELETE` | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | Remove a member according to role; owner/admin rules apply. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/projects` | Create a project; owner/admin only. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects` | Paginated list; members see assigned projects only. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}` | Read a project in its workspace; members must be assigned. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}` | Partially update name, description, or dates; owner/admin only. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/status` | Change to any supported status; owner/admin only. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}` | Delete project and its project assignments; owner/admin only. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members` | List safe assigned-user profiles if the project is readable. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members` | Assign an active workspace member; owner/admin only. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/members/{user_id}` | Remove project assignment only; owner/admin only. |
 
 Workspace creation example:
 
@@ -270,6 +305,97 @@ Workspace mutation services lock the workspace and re-check the actor's current
 membership within the write transaction, so route-level checks are not the sole
 authorization boundary. Workspace deletion cascades only workspace membership
 records; user accounts remain intact.
+
+### Projects and project memberships
+
+Projects belong to exactly one workspace and preserve their `created_by`
+account for audit purposes. Project names are 1–200 characters; descriptions
+are optional and limited to 5,000 characters. Start dates and deadlines are
+optional, but a deadline cannot precede a start date. Supported statuses are:
+
+| Status | Meaning |
+| --- | --- |
+| `planning` | Default status before work begins |
+| `active` | Work is in progress |
+| `completed` | Work is complete |
+| `archived` | Project is retained but no longer active |
+
+Any valid status can transition to any other valid status. No additional state
+machine is imposed. Basic status filtering is available on the list endpoint.
+
+`project_members` assigns a user to a project without adding project-level
+roles. Composite foreign keys require both the project and the workspace
+membership to match the row's `workspace_id`; the database therefore rejects
+cross-workspace assignments even if application validation is bypassed. The
+assignment primary key prevents duplicates. Removing a workspace membership
+cascades that user's assignments only in that workspace. Deleting a project
+cascades its assignments; deleting a workspace cascades its projects and
+assignments. These deletes never cascade to users or other workspaces.
+
+The list endpoint uses database limit/offset pagination (default limit 20,
+maximum 100) and deterministic newest-first ordering. `total` is computed
+after workspace and project-assignment authorization filters, not from an
+unscoped project count. An optional `status` query parameter filters supported
+statuses.
+
+Example project creation:
+
+```json
+{
+  "name": "Mobile release",
+  "description": "Prepare the next mobile release",
+  "status": "planning",
+  "start_date": "2026-12-10",
+  "deadline": "2027-01-20"
+}
+```
+
+Example paginated response:
+
+```json
+{
+  "items": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "workspace_id": "00000000-0000-0000-0000-000000000002",
+      "created_by": "00000000-0000-0000-0000-000000000003",
+      "name": "Mobile release",
+      "description": "Prepare the next mobile release",
+      "status": "planning",
+      "start_date": "2026-12-10",
+      "deadline": "2027-01-20",
+      "created_at": "2026-12-01T14:00:00Z",
+      "updated_at": "2026-12-01T14:00:00Z"
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+Project membership accepts a registered workspace-member UUID:
+
+```json
+{
+  "user_id": "00000000-0000-0000-0000-000000000004"
+}
+```
+
+Owners and admins can read all projects in their workspace without being
+separately assigned. Members can list/read only assigned projects; inaccessible
+or cross-workspace project IDs return 404. Project mutations and assignment
+management are limited to owners/admins. Workspace roles are re-read from the
+database for every request, so role changes and removals take effect for
+existing JWTs.
+
+Project writes use a consistent lock order: workspace row, actor workspace
+membership, project row, then dependent membership rows. Rechecking the actor
+inside the transaction serializes project writes with workspace role changes
+and member removals. Read queries do not take these write locks and enforce
+project assignment access directly in SQL. Project creation and membership
+changes are atomic; the database uniqueness constraint is the final defense
+against concurrent duplicate assignments.
 
 Example registration:
 
@@ -324,21 +450,18 @@ The token is a short-lived access token only; refresh tokens are not implemented
   error output does not echo request input. Login errors do not reveal whether
   an email exists.
 - Email uniqueness is enforced in PostgreSQL, including concurrent inserts.
-- This stage does not include email verification, account recovery, refresh
-  tokens, rate limiting, MFA, workspace authorization, or role claims. Those
-  require separate design and later stages.
+- Email verification, account recovery, refresh tokens, rate limiting, and MFA
+  are not implemented.
+- Advanced project filtering, tasks, and comments are reserved for later stages.
 
 ## Current implementation status
 
-**Stage 1, Stage 2, and Stage 3 implemented:** application factory and lifespan,
-versioned health/readiness routes, PostgreSQL infrastructure, Alembic user and
-workspace migrations, centralized errors, safe logging, Docker configuration,
-registration/login, bearer authentication, safe user profiles and password
-changes, workspace CRUD, membership management, database-backed owner/admin/
-member authorization, and PostgreSQL-backed integration tests.
+**Stages 1–4 implemented:** application foundation, PostgreSQL/Alembic setup,
+authentication, workspaces and RBAC, project CRUD, project memberships,
+workspace-scoped authorization, pagination, and PostgreSQL integration tests.
 
-**Not implemented:** workspaces, projects, tasks, comments, workspace
-authorization, refresh tokens, and other later-stage functionality.
+**Not implemented:** tasks, comments, advanced project filtering, refresh
+tokens, and other later-stage functionality.
 
 ## Architectural decisions and trade-offs
 
@@ -346,8 +469,8 @@ authorization, refresh tokens, and other later-stage functionality.
   iteration simple and match the requested transaction model.
 - The database dependency owns session lifecycle, not transaction commits, so
   transaction boundaries remain explicit in future services.
-- The no-op first migration preserves the original history; later revisions
-  add users and workspaces without rewriting prior migration history.
+- The no-op first migration preserves the original history; later revisions add
+  users, workspaces, and projects without rewriting prior migration history.
 - Authentication integration tests use a separate PostgreSQL database rather
   than SQLite so UUIDs, constraints, transactions, and concurrency behavior
   match production.
@@ -355,5 +478,12 @@ authorization, refresh tokens, and other later-stage functionality.
   prevents multiple owners, while application services prevent normal role
   changes from removing or replacing the owner. Membership operations serialize
   writes by locking the workspace row before membership rows.
+- Project assignment is an association, not a second role system. Composite
+  foreign keys enforce that assignment `workspace_id` matches both the project
+  and workspace membership. The extra `(workspace_id, id)` project uniqueness
+  exists specifically to support that composite reference.
+- Project creator and workspace references use restrictive/cascading delete
+  behavior respectively: deleting a workspace removes its projects, while a
+  project or workspace deletion never deletes users.
 - The Compose credentials are deliberately convenient local defaults, not
   production secrets. Production deployments must inject their own values.
