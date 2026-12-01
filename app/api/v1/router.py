@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.auth import router as auth_router
+from app.api.v1.comments import router as comments_router
 from app.api.v1.health import router as health_router
 from app.api.v1.members import router as members_router
 from app.api.v1.project_members import router as project_members_router
@@ -20,3 +21,4 @@ api_router.include_router(members_router, tags=["workspace members"])
 api_router.include_router(projects_router, tags=["projects"])
 api_router.include_router(project_members_router, tags=["project members"])
 api_router.include_router(tasks_router, tags=["tasks"])
+api_router.include_router(comments_router, tags=["comments"])

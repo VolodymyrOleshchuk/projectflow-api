@@ -20,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
 if TYPE_CHECKING:
+    from app.models.comment import Comment
     from app.models.project import Project
     from app.models.user import User
 
@@ -129,6 +130,10 @@ class Task(Base):
     )
 
     project: Mapped["Project"] = relationship(back_populates="tasks")
+    comments: Mapped[list["Comment"]] = relationship(
+        back_populates="task",
+        passive_deletes="all",
+    )
     assignee: Mapped["User | None"] = relationship(
         back_populates="assigned_tasks",
         foreign_keys=[assigned_to],

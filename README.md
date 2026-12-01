@@ -1,11 +1,11 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stages 1–5** of ProjectFlow: the foundation,
-authentication, workspaces and RBAC, workspace-scoped project management, and
-project-scoped task management. It provides registration/login, authenticated
-profiles, workspace/project/task CRUD, and database-backed authorization.
-Comments are not implemented yet.
+stages. This repository contains **Stages 1–6** of ProjectFlow: the foundation,
+authentication, workspaces and RBAC, workspace-scoped project management,
+project-scoped task management, and task comments. It provides registration/
+login, authenticated profiles, workspace/project/task CRUD, comments, and
+database-backed authorization.
 
 ## Technology stack
 
@@ -26,15 +26,16 @@ and security primitives. Pydantic request/response schemas define public
 contracts, API routes delegate business rules and transaction boundaries to
 services, and repositories encapsulate SQLAlchemy queries. Workspace and
 project membership are association models; workspace roles, project access,
-and task assignees are checked against PostgreSQL rather than JWT claims.
+task assignees, and comment authorship are checked against PostgreSQL rather
+than JWT claims.
 
 The database dependency creates one synchronous SQLAlchemy session per request
 and always closes it. Route/service code owns transactions: write operations
 should use an explicit `with session.begin():` boundary; read-only operations
 do not commit. The dependency does not commit implicitly. Alembic is the sole
-schema management mechanism. Revision `0004_create_projects` adds project and
-project-assignment tables; `0005_create_tasks` adds tasks with
-workspace-consistent project references.
+schema management mechanism. Revisions `0004_create_projects`,
+`0005_create_tasks`, and `0006_create_comments` add project assignments, scoped
+tasks, and task comments without rewriting prior migration history.
 
 Passwords are hashed using pwdlib's recommended Argon2id configuration.
 Unknown login emails perform a dummy hash verification and all invalid or
@@ -59,13 +60,13 @@ Uvicorn access logging is disabled to avoid logging sensitive query strings.
 
 ```text
 app/
-  api/v1/          Versioned health, auth, user, workspace, project, member, and task routes
+  api/v1/          Versioned health, auth, user, workspace, project, member, task, and comment routes
   core/            Settings, database, errors, logging, password/JWT helpers
   dependencies/    Database session, bearer auth, and workspace permissions
-  models/          User, Workspace, WorkspaceMember, Project, ProjectMember, Task
-  repositories/    User, workspace, project, membership, and task queries
-  schemas/         Authentication, user, workspace, project, member, and task contracts
-  services/        Auth, user, workspace, project, membership, and task rules
+  models/          User, Workspace, WorkspaceMember, Project, ProjectMember, Task, Comment
+  repositories/    User, workspace, project, membership, task, and comment queries
+  schemas/         Authentication, user, workspace, project, member, task, and comment contracts
+  services/        Auth, user, workspace, project, membership, task, and comment rules
 tests/             Foundation and PostgreSQL integration tests
 alembic/            Migration environment and versioned schema history
 ```
@@ -157,13 +158,15 @@ constructed using the database service name `db`.
 The initial `0001_initial` revision is empty. `0002_create_users` creates the
 user table; `0003_create_workspaces` adds workspaces and constrained workspace
 memberships; `0004_create_projects` adds projects and project assignments;
-`0005_create_tasks` adds scoped tasks and their indexes. Tasks reference a
-project using the composite `(workspace_id, project_id)` foreign key and are
+`0005_create_tasks` adds scoped tasks and their indexes; `0006_create_comments`
+adds task comments. Tasks reference a project using the composite
+`(workspace_id, project_id)` foreign key and are
 deleted when that project is deleted. Downgrade revision 0005 removes only the
-task table and its indexes.
-Revision 0004 includes status/date/length checks, workspace-scoped listing
-indexes, and composite foreign keys that make cross-workspace assignments
-impossible. Run all migrations with:
+task table and its indexes. Revision 0006 stores comments with a cascading task
+foreign key and a restrictive author foreign key so historical authorship is
+preserved. Revision 0004 includes status/date/length checks, workspace-scoped
+listing indexes, and composite foreign keys that make cross-workspace
+assignments impossible. Run all migrations with:
 
 ```powershell
 .\.venv\Scripts\alembic.exe upgrade head
@@ -183,14 +186,15 @@ through Alembic revisions.
 ## Tests and linting
 
 The health checks use controlled session stand-ins. Authentication, workspace,
-project, and task tests use PostgreSQL and apply Alembic migrations to a separate
-database whose name must end in `_test`. They never use SQLite. Request tests
-roll back their database transaction; concurrency tests use uniquely named
-records and explicitly remove them afterward. Coverage includes project
+project, task, and comment tests use PostgreSQL and apply Alembic migrations to
+a separate database whose name must end in `_test`. They never use SQLite.
+Request tests roll back their database transaction; concurrency tests use
+uniquely named records and explicitly remove them afterward. Coverage includes project
 pagination and isolation, database constraints, duplicate assignment races,
 workspace-membership cascade, workspace-removal/project-write locking, task
-authorization, assignment cleanup, task constraints, and concurrent revocation
-checks. Do not point `TEST_DATABASE_URL` at a development or production database. Start the
+authorization, assignment cleanup, comment validation and pagination, author
+permissions, cascade behavior, and concurrent access revocation. Do not point
+`TEST_DATABASE_URL` at a development or production database. Start the
 isolated Compose test database:
 
 ```powershell
@@ -223,7 +227,7 @@ $env:DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only
 try {
     .\.venv\Scripts\alembic.exe check
     if ($LASTEXITCODE -ne 0) { throw "Alembic metadata check failed" }
-    .\.venv\Scripts\alembic.exe downgrade 0004_create_projects
+    .\.venv\Scripts\alembic.exe downgrade 0005_create_tasks
     if ($LASTEXITCODE -ne 0) { throw "Migration downgrade failed" }
     .\.venv\Scripts\alembic.exe upgrade head
     if ($LASTEXITCODE -ne 0) { throw "Migration upgrade failed" }
@@ -271,6 +275,10 @@ try {
 | `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/assignment` | Assign or unassign; owner/admin only. |
 | `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/status` | Change status; owner/admin or the assigned member. |
 | `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/priority` | Change priority; owner/admin only. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/comments` | Create a comment as the authenticated author. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/comments` | List safe, task-scoped comments with pagination. |
+| `PATCH` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/comments/{comment_id}` | Edit only the original author's comment. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/comments/{comment_id}` | Delete only the original author's comment. |
 
 Workspace creation example:
 
@@ -443,8 +451,8 @@ but never accept it from the caller.
 
 Task listing uses limit/offset pagination (default limit 20, maximum 100),
 ordered newest-first by creation timestamp with task UUID as a stable
-tie-breaker. Search, advanced filters, and caller-selected sorting are reserved
-for later work.
+tie-breaker. Search, advanced filters, and caller-selected sorting are planned
+for Stage 7.
 
 | Task action | Owner | Admin | Member |
 | --- | --- | --- | --- |
@@ -480,6 +488,71 @@ workspace/assignee supports scoped reassignment cleanup; and workspace/project
 composite indexes cover status, priority, and due-date lookups. A creator index
 supports the restrictive user foreign key. Separate single-column indexes are
 avoided where these scoped indexes already cover the query.
+
+### Task comments
+
+Comments are plain text stored verbatim, including internal whitespace and
+line breaks. Content must contain a non-whitespace character and is limited to
+5,000 characters. Requests accept `content` only; the server sets `task_id` and
+`author_id`. Responses include IDs, content, timestamps, and a minimal author
+summary containing only the author's UUID and full name.
+The API stores and returns plain text without HTML rendering or sanitization;
+clients must escape content when displaying it in an HTML context.
+
+Comment lists are scoped to one task and use database limit/offset pagination
+(default limit 20, maximum 100). Results are chronological, with comment UUID
+as a stable tie-breaker. The repository joins the author in the listing query
+to avoid N+1 reads.
+
+| Comment action | Owner | Admin | Member |
+| --- | --- | --- | --- |
+| Read/create on an accessible task | Yes | Yes | Yes |
+| Edit/delete own comments on an accessible task | Yes | Yes | Yes |
+| Edit/delete another user's comment | No | No | No |
+
+Comment access is checked against the current workspace, project, and task on
+every request. Being the historical author does not preserve access after a
+workspace or project membership is removed; the comment remains stored, but is
+unavailable until access is restored. Parent deletion cascades regardless of
+author: deleting a task deletes its comments, and deleting a project/workspace
+cascades through tasks to comments. Removing membership preserves comments.
+Comment author foreign keys use `RESTRICT`, preventing user deletion from
+erasing historical authorship; deleting a comment never deletes its author or
+parent task.
+
+Comment writes lock the workspace, project, task, then comment, using the
+existing workspace transaction boundary. Membership changes use the same
+workspace lock, and task deletion is serialized with comment creation, so a
+successful write cannot leave an orphaned comment. Read-only listing verifies
+the current parent-task access without write locks.
+
+Example request:
+
+```json
+{
+  "content": "Please review the API contract.\nThe internal line break is kept."
+}
+```
+
+The same content-only request is used to edit a comment with `PATCH`. A
+successful `DELETE` returns `{"status": "deleted"}`.
+
+Example response:
+
+```json
+{
+  "id": "00000000-0000-0000-0000-000000000010",
+  "task_id": "00000000-0000-0000-0000-000000000011",
+  "author_id": "00000000-0000-0000-0000-000000000012",
+  "content": "Please review the API contract.\nThe internal line break is kept.",
+  "created_at": "2026-12-01T14:00:00Z",
+  "updated_at": "2026-12-01T14:00:00Z",
+  "author": {
+    "id": "00000000-0000-0000-0000-000000000012",
+    "full_name": "Alex Example"
+  }
+}
+```
 
 Example registration:
 
@@ -536,18 +609,18 @@ The token is a short-lived access token only; refresh tokens are not implemented
 - Email uniqueness is enforced in PostgreSQL, including concurrent inserts.
 - Email verification, account recovery, refresh tokens, rate limiting, and MFA
   are not implemented.
-- Comments, advanced filtering/search/sorting, and refresh tokens are reserved
-  for later work.
+- Advanced filtering/search/sorting are planned for Stage 7; refresh tokens
+  and other features are reserved for later stages.
 
 ## Current implementation status
 
-**Stages 1–5 implemented:** application foundation, PostgreSQL/Alembic setup,
-authentication, workspaces and RBAC, project CRUD and memberships, task CRUD,
-task assignment integrity, workspace-scoped authorization, pagination, and
-PostgreSQL integration tests.
+**Stages 1–6 implemented:** application foundation, PostgreSQL/Alembic setup,
+authentication, workspaces and RBAC, project/task CRUD and memberships,
+task assignment integrity, task comments, scoped authorization, pagination,
+and PostgreSQL integration tests.
 
-**Not implemented:** comments, advanced search/filter/sorting, refresh tokens,
-and other later-stage functionality.
+**Not implemented:** advanced search/filter/sorting, refresh tokens, and other
+later-stage functionality.
 
 ## Architectural decisions and trade-offs
 
@@ -556,7 +629,8 @@ and other later-stage functionality.
 - The database dependency owns session lifecycle, not transaction commits, so
   transaction boundaries remain explicit in future services.
 - The no-op first migration preserves the original history; later revisions add
-  users, workspaces, projects, and tasks without rewriting prior history.
+  users, workspaces, projects, tasks, and comments without rewriting prior
+  history.
 - Authentication integration tests use a separate PostgreSQL database rather
   than SQLite so UUIDs, constraints, transactions, and concurrency behavior
   match production.
@@ -574,5 +648,8 @@ and other later-stage functionality.
 - Task assignee eligibility depends on a current workspace role and, for regular
   members, an explicit project assignment. The service revalidates it under the
   workspace lock and atomically unassigns tasks when that access is revoked.
+- Comment authorship is historical and restrictive at the user foreign key,
+  while comment visibility and author-only edits/deletes always require current
+  access through the parent task hierarchy.
 - The Compose credentials are deliberately convenient local defaults, not
   production secrets. Production deployments must inject their own values.

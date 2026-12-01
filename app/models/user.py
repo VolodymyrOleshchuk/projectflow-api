@@ -17,6 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
 if TYPE_CHECKING:
+    from app.models.comment import Comment
     from app.models.project import Project
     from app.models.task import Task
     from app.models.workspace import Workspace
@@ -85,5 +86,10 @@ class User(Base):
     created_tasks: Mapped[list["Task"]] = relationship(
         back_populates="creator",
         foreign_keys="Task.created_by",
+        passive_deletes="all",
+    )
+    authored_comments: Mapped[list["Comment"]] = relationship(
+        back_populates="author",
+        foreign_keys="Comment.author_id",
         passive_deletes="all",
     )

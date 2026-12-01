@@ -22,19 +22,11 @@ from app.services.project_access import (
     project_not_found,
     require_project_access,
 )
+from app.services.task_access import require_task_access, task_not_found
 from app.services.workspace_access import (
     lock_workspace_and_actor,
     require_roles,
 )
-
-
-def task_not_found() -> ApplicationError:
-    """Hide missing and out-of-scope task identifiers uniformly."""
-    return ApplicationError(
-        status_code=404,
-        code="TASK_NOT_FOUND",
-        message="Task was not found",
-    )
 
 
 def task_forbidden() -> ApplicationError:
@@ -136,16 +128,13 @@ class TaskService:
     ) -> Task:
         """Read a task only after verifying all three resource identifiers."""
         with self.session.begin():
-            require_project_access(
+            return require_task_access(
                 self.session,
                 workspace_id,
                 project_id,
+                task_id,
                 actor_id,
             )
-            task = self.tasks.get_for_project(workspace_id, project_id, task_id)
-            if task is None:
-                raise task_not_found()
-            return task
 
     def update(
         self,
