@@ -15,11 +15,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ApplicationError
 from app.core.security import verify_password
 from app.models.user import User
 from app.repositories.user import UserRepository
 from app.schemas.auth import RegisterRequest
+from app.schemas.user import ChangePasswordRequest
 from app.services.auth import AuthService
+from app.services.user import UserService
 
 PASSWORD = "correct-horse-battery-42"
 
@@ -439,3 +442,61 @@ def test_persisted_user_timestamps_are_timezone_aware(
     assert user is not None
     assert user.created_at.tzinfo is not None
     assert user.updated_at.tzinfo is not None
+
+
+def test_concurrent_password_changes(test_engine: Engine) -> None:
+    email = f"{uuid4().hex}@example.com"
+    factory = sessionmaker(test_engine, expire_on_commit=False)
+    barrier = threading.Barrier(2)
+
+    with factory() as session:
+        user = AuthService(session).register(
+            RegisterRequest(
+                email=email,
+                full_name="Test User",
+                password=PASSWORD,
+            )
+        )
+        user_id = user.id
+
+    def change_password(new_password: str) -> int:
+        with factory() as session:
+            with session.begin():
+                user = session.get(User, user_id)
+                assert user is not None
+                assert user.token_version == 0
+
+            barrier.wait(timeout=10)
+
+            try:
+                UserService(session).change_password(
+                    user_id,
+                    ChangePasswordRequest(
+                        current_password=PASSWORD,
+                        new_password=new_password,
+                    ),
+                )
+                return 200
+            except ApplicationError as error:
+                assert error.code == "INVALID_CURRENT_PASSWORD"
+                return error.status_code
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(
+                executor.map(
+                    change_password,
+                    ["new-password-first", "new-password-second"],
+                )
+            )
+
+        assert sorted(results) == [200, 400]
+
+        with factory() as session:
+            user = session.get(User, user_id)
+            assert user is not None
+            assert user.token_version == 1
+            assert not verify_password(PASSWORD, user.hashed_password)
+    finally:
+        with test_engine.begin() as connection:
+            connection.execute(delete(User).where(User.id == user_id))

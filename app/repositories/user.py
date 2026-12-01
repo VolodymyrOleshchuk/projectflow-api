@@ -14,9 +14,19 @@ class UserRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def get_by_id(self, user_id: UUID) -> User | None:
-        """Find a user by UUID."""
-        return self.session.scalar(select(User).where(User.id == user_id))
+    def get_by_id(
+        self,
+        user_id: UUID,
+        *,
+        for_update: bool = False,
+    ) -> User | None:
+        statement = select(User).where(User.id == user_id)
+
+        if for_update:
+            statement = statement.with_for_update()
+            statement = statement.execution_options(populate_existing=True)
+
+        return self.session.scalar(statement)
 
     def get_by_email(self, email: str) -> User | None:
         """Find a user by normalized email."""

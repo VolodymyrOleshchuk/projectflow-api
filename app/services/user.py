@@ -61,7 +61,7 @@ class UserService:
     ) -> None:
         """Replace a password and revoke previously issued access tokens."""
         with self.session.begin():
-            user = self.users.get_by_id(user_id)
+            user = self.users.get_by_id(user_id, for_update=True)
             if user is None:
                 raise self._not_found()
             if not verify_password(request.current_password, user.hashed_password):

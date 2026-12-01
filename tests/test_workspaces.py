@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -13,6 +13,7 @@ from app.core.exceptions import ApplicationError
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
+from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.member import MemberCreate
 from app.services.membership import MembershipService
 
@@ -567,3 +568,48 @@ def test_concurrent_duplicate_workspace_membership_creation_conflicts(
         with test_engine.begin() as connection:
             connection.execute(delete(Workspace).where(Workspace.id == workspace_id))
             connection.execute(delete(User).where(User.id.in_((owner_id, target_id))))
+
+
+def test_locked_membership_refreshes_role(
+    auth_client: TestClient,
+    db_session: Session,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    admin_id, _ = create_account(auth_client, "admin@example.com")
+
+    workspace = create_workspace(auth_client, owner_token)
+    assert workspace.status_code == 201
+
+    workspace_id = UUID(workspace.json()["id"])
+
+    response = add_member(
+        auth_client,
+        owner_token,
+        str(workspace_id),
+        "admin@example.com",
+        role="admin",
+    )
+    assert response.status_code == 201
+
+    repository = WorkspaceMemberRepository(db_session)
+
+    membership = repository.get(workspace_id, admin_id)
+    assert membership is not None
+    assert membership.role == "admin"
+
+    db_session.execute(
+        update(WorkspaceMember)
+        .where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == admin_id,
+        )
+        .values(role="member")
+        .execution_options(synchronize_session=False)
+    )
+
+    assert membership.role == "admin"
+
+    refreshed = repository.get(workspace_id, admin_id, for_update=True)
+
+    assert refreshed is not None
+    assert refreshed.role == "member"

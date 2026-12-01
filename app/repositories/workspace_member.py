@@ -29,6 +29,7 @@ class WorkspaceMemberRepository:
         )
         if for_update:
             statement = statement.with_for_update()
+            statement = statement.execution_options(populate_existing=True)
         return self.session.scalar(statement)
 
     def add(self, member: WorkspaceMember) -> WorkspaceMember:
