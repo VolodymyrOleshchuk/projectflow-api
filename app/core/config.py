@@ -45,6 +45,9 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must contain at least 32 bytes")
         if self.access_token_lifetime_minutes < 1:
             raise ValueError("ACCESS_TOKEN_LIFETIME_MINUTES must be positive")
+        if self.environment.lower() != "development" and self.debug:
+            raise ValueError("DEBUG must be disabled outside development")
+
         return self
 
 

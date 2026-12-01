@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import delete
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -177,7 +177,9 @@ def test_concurrent_duplicate_registration_is_translated_to_conflict(
 
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
-            statuses = sorted(executor.map(lambda _: attempt_registration(), range(2)))
+            futures = [executor.submit(attempt_registration) for _ in range(2)]
+            statuses = sorted(future.result() for future in futures)
+
         assert statuses == [201, 409]
     finally:
         with test_engine.begin() as connection:
@@ -429,7 +431,26 @@ def test_non_development_requires_a_strong_explicit_jwt_secret() -> None:
     with pytest.raises(ValidationError):
         Settings(environment="production", jwt_secret=None)
     with pytest.raises(ValidationError):
-        Settings(environment="production", jwt_secret="short")
+        Settings(environment="production", jwt_secret=SecretStr("short"))
+
+
+def test_production_rejects_debug_mode() -> None:
+    with pytest.raises(ValidationError, match="DEBUG must be disabled"):
+        Settings(
+            environment="production",
+            jwt_secret=SecretStr("a" * 32),
+            debug=True,
+        )
+
+
+def test_production_allows_disabled_debug() -> None:
+    settings = Settings(
+        environment="production",
+        jwt_secret=SecretStr("a" * 32),
+        debug=False,
+    )
+
+    assert settings.debug is False
 
 
 def test_persisted_user_timestamps_are_timezone_aware(
