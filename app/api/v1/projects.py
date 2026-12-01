@@ -14,11 +14,13 @@ from app.dependencies.permissions import (
 )
 from app.models.project import Project
 from app.models.workspace_member import WorkspaceMember
+from app.schemas.common import SortOrder
 from app.schemas.project import (
     ProjectCreate,
     ProjectDeleteResponse,
     ProjectPage,
     ProjectResponse,
+    ProjectSortBy,
     ProjectStatus,
     ProjectStatusUpdate,
     ProjectUpdate,
@@ -71,12 +73,20 @@ def list_projects(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
     status_filter: Annotated[ProjectStatus | None, Query(alias="status")] = None,
+    search: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    member_id: UUID | None = None,
+    sort_by: ProjectSortBy = "created_at",
+    sort_order: SortOrder = "desc",
 ) -> ProjectPage:
     """List a SQL-filtered page of projects readable by this workspace member."""
     projects, total = ProjectService(db).list_for_user(
         workspace_id,
         actor.user_id,
         status=status_filter,
+        search=search,
+        member_id=member_id,
+        sort_by=sort_by,
+        sort_order=sort_order,
         limit=limit,
         offset=offset,
     )

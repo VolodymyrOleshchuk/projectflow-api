@@ -1,11 +1,11 @@
 # ProjectFlow API
 
 ProjectFlow is a team and project management platform being built in incremental
-stages. This repository contains **Stages 1–6** of ProjectFlow: the foundation,
+stages. This repository contains **Stages 1–7** of ProjectFlow: the foundation,
 authentication, workspaces and RBAC, workspace-scoped project management,
-project-scoped task management, and task comments. It provides registration/
-login, authenticated profiles, workspace/project/task CRUD, comments, and
-database-backed authorization.
+project-scoped task management, task comments, and filtering/search/pagination.
+It provides registration/login, authenticated profiles, workspace/project/task
+CRUD, comments, and database-backed authorization.
 
 ## Technology stack
 
@@ -189,11 +189,12 @@ The health checks use controlled session stand-ins. Authentication, workspace,
 project, task, and comment tests use PostgreSQL and apply Alembic migrations to
 a separate database whose name must end in `_test`. They never use SQLite.
 Request tests roll back their database transaction; concurrency tests use
-uniquely named records and explicitly remove them afterward. Coverage includes project
-pagination and isolation, database constraints, duplicate assignment races,
-workspace-membership cascade, workspace-removal/project-write locking, task
-authorization, assignment cleanup, comment validation and pagination, author
-permissions, cascade behavior, and concurrent access revocation. Do not point
+uniquely named records and explicitly remove them afterward. Coverage includes
+project/task filtering, literal search, sorting, pagination, authorization and
+workspace/project isolation; database constraints; duplicate assignment races;
+workspace-membership cascade; workspace-removal/project-write locking; task
+authorization and assignment cleanup; comment validation, pagination, and
+author permissions; cascade behavior; and concurrent access revocation. Do not point
 `TEST_DATABASE_URL` at a development or production database. Start the
 isolated Compose test database:
 
@@ -343,7 +344,7 @@ optional, but a deadline cannot precede a start date. Supported statuses are:
 | `archived` | Project is retained but no longer active |
 
 Any valid status can transition to any other valid status. No additional state
-machine is imposed. Basic status filtering is available on the list endpoint.
+machine is imposed.
 
 `project_members` assigns a user to a project without adding project-level
 roles. Composite foreign keys require both the project and the workspace
@@ -354,11 +355,40 @@ cascades that user's assignments only in that workspace. Deleting a project
 cascades its assignments; deleting a workspace cascades its projects and
 assignments. These deletes never cascade to users or other workspaces.
 
-The list endpoint uses database limit/offset pagination (default limit 20,
-maximum 100) and deterministic newest-first ordering. `total` is computed
-after workspace and project-assignment authorization filters, not from an
-unscoped project count. An optional `status` query parameter filters supported
-statuses.
+Project listing filters execute in PostgreSQL and combine with AND semantics.
+`total` counts only matching projects the caller may access, before limit and
+offset are applied. Owners and admins can list all projects in their workspace;
+members see only projects assigned to them, even when they request a different
+`member_id`.
+
+| Query parameter | Values / behavior |
+| --- | --- |
+| `status` | Optional: `planning`, `active`, `completed`, or `archived`. |
+| `search` | Optional, 1–100 characters; case-insensitive literal substring of project name. `%`, `_`, and `!` are treated literally. |
+| `member_id` | Optional UUID; include projects assigned to this project member. |
+| `sort_by` | `created_at` (default) or `deadline`. |
+| `sort_order` | `asc` or `desc` (default `desc`). |
+| `limit` | Default `20`, maximum `100`. |
+| `offset` | Default `0`, must be non-negative. |
+
+Default ordering remains `created_at DESC, id DESC`. The UUID tie-breaker uses
+the requested direction for all sort options. Null deadlines sort last for
+both ascending and descending order. Invalid enum values, UUIDs, search lengths,
+or pagination bounds return HTTP 422.
+
+Examples:
+
+```text
+GET /api/v1/workspaces/{workspace_id}/projects?status=active&search=mobile
+GET /api/v1/workspaces/{workspace_id}/projects?member_id={user_uuid}&sort_by=deadline&sort_order=asc
+GET /api/v1/workspaces/{workspace_id}/projects?status=active&search=mobile&member_id={user_uuid}&limit=10&offset=10
+```
+
+Existing indexes cover workspace/status, workspace/creation-time, and
+workspace/deadline access, while project-member indexes support workspace/user
+assignment lookups. No migration was needed. B-tree indexes do not accelerate
+arbitrary `%substring%` search; a trigram extension/index is deferred until
+query volume justifies that operational cost.
 
 Example project creation:
 
@@ -449,10 +479,39 @@ a task. The general update endpoint accepts only `title`, `description`, and
 cannot be changed there. Task responses include the creator UUID for audit,
 but never accept it from the caller.
 
-Task listing uses limit/offset pagination (default limit 20, maximum 100),
-ordered newest-first by creation timestamp with task UUID as a stable
-tie-breaker. Search, advanced filters, and caller-selected sorting are planned
-for Stage 7.
+Task listing filters execute in PostgreSQL and combine with AND semantics.
+The list remains scoped to the authorized workspace and project; filters never
+grant access to another project or affect the caller's project permissions.
+`total` counts only matching tasks in that scoped project before pagination.
+
+| Query parameter | Values / behavior |
+| --- | --- |
+| `status` | Optional: `todo`, `in_progress`, `review`, or `done`. |
+| `priority` | Optional: `low`, `medium`, `high`, or `urgent`. |
+| `search` | Optional, 1–100 characters; case-insensitive literal substring of task title. `%`, `_`, and `!` are treated literally. |
+| `assigned_to` | Optional UUID; exact assignee match. Omit it to include assigned and unassigned tasks. |
+| `sort_by` | `created_at` (default) or `due_date`. |
+| `sort_order` | `asc` or `desc` (default `desc`). |
+| `limit` | Default `20`, maximum `100`. |
+| `offset` | Default `0`, must be non-negative. |
+
+Default ordering remains `created_at DESC, id DESC`. The UUID tie-breaker uses
+the requested direction for all sort options. Null due dates sort last for both
+ascending and descending order. Invalid enum values, UUIDs, search lengths, or
+pagination bounds return HTTP 422. No explicit unassigned-only filter is
+provided.
+
+Examples:
+
+```text
+GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?status=in_progress&priority=high
+GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?search=release&assigned_to={user_uuid}&sort_by=due_date&sort_order=asc
+GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?status=review&priority=urgent&search=API&limit=10&offset=10
+```
+
+Project `search` filters project names and `member_id` filters project
+assignments; task `search` filters task titles and `assigned_to` filters task
+assignments. These are independent resource-scoped filters.
 
 | Task action | Owner | Admin | Member |
 | --- | --- | --- | --- |
@@ -483,11 +542,13 @@ database roles before mutating. Membership revocation uses the same workspace
 lock, preventing concurrent writes from leaving stale assignments.
 
 Task indexes are scoped to actual access patterns: workspace/project plus
-creation time and task ID support list pagination and project cascades;
+creation time and task ID support default list pagination and project cascades;
 workspace/assignee supports scoped reassignment cleanup; and workspace/project
-composite indexes cover status, priority, and due-date lookups. A creator index
-supports the restrictive user foreign key. Separate single-column indexes are
-avoided where these scoped indexes already cover the query.
+composite indexes cover status, priority, and due-date filters/sorts. A creator
+index supports the restrictive user foreign key. Existing project/assignee
+indexes support these scoped queries, so no additional migration was warranted.
+As with project search, B-tree indexes do not accelerate arbitrary substring
+matches; no database extension was added for this stage.
 
 ### Task comments
 
@@ -609,18 +670,16 @@ The token is a short-lived access token only; refresh tokens are not implemented
 - Email uniqueness is enforced in PostgreSQL, including concurrent inserts.
 - Email verification, account recovery, refresh tokens, rate limiting, and MFA
   are not implemented.
-- Advanced filtering/search/sorting are planned for Stage 7; refresh tokens
-  and other features are reserved for later stages.
+- Refresh tokens and other features are reserved for later stages.
 
 ## Current implementation status
 
-**Stages 1–6 implemented:** application foundation, PostgreSQL/Alembic setup,
+**Stages 1–7 implemented:** application foundation, PostgreSQL/Alembic setup,
 authentication, workspaces and RBAC, project/task CRUD and memberships,
-task assignment integrity, task comments, scoped authorization, pagination,
-and PostgreSQL integration tests.
+task assignment integrity, task comments, scoped filtering/search/sorting,
+pagination, and PostgreSQL integration tests.
 
-**Not implemented:** advanced search/filter/sorting, refresh tokens, and other
-later-stage functionality.
+**Not implemented:** refresh tokens and other later-stage functionality.
 
 ## Architectural decisions and trade-offs
 

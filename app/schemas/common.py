@@ -1,6 +1,10 @@
 """Shared API response schemas."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
+
+SortOrder = Literal["asc", "desc"]
 
 
 class HealthResponse(BaseModel):

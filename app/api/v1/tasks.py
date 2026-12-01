@@ -14,13 +14,17 @@ from app.dependencies.permissions import (
 )
 from app.models.task import Task
 from app.models.workspace_member import WorkspaceMember
+from app.schemas.common import SortOrder
 from app.schemas.task import (
     TaskAssignmentUpdate,
     TaskCreate,
     TaskDeleteResponse,
     TaskPage,
+    TaskPriority,
     TaskPriorityUpdate,
     TaskResponse,
+    TaskSortBy,
+    TaskStatus,
     TaskStatusUpdate,
     TaskUpdate,
 )
@@ -80,12 +84,30 @@ def list_tasks(
     db: DatabaseSession,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    status_filter: Annotated[
+        TaskStatus | None,
+        Query(alias="status"),
+    ] = None,
+    priority_filter: Annotated[
+        TaskPriority | None,
+        Query(alias="priority"),
+    ] = None,
+    search: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
+    assigned_to: UUID | None = None,
+    sort_by: TaskSortBy = "created_at",
+    sort_order: SortOrder = "desc",
 ) -> TaskPage:
     """Return a stable database-paginated page for an accessible project."""
     tasks, total = TaskService(db).list_for_user(
         workspace_id,
         project_id,
         actor.user_id,
+        status=status_filter,
+        priority=priority_filter,
+        search=search,
+        assigned_to=assigned_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
         limit=limit,
         offset=offset,
     )

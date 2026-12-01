@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ProjectStatus = Literal["planning", "active", "completed", "archived"]
+ProjectSortBy = Literal["created_at", "deadline"]
 
 
 def has_valid_date_range(start_date: date | None, deadline: date | None) -> bool:

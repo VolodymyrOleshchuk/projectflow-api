@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ApplicationError
 from app.models.project import Project
 from app.repositories.project import ProjectRepository
+from app.schemas.common import SortOrder
 from app.schemas.project import (
     ProjectCreate,
+    ProjectSortBy,
     ProjectStatus,
     ProjectUpdate,
     has_valid_date_range,
@@ -66,9 +68,13 @@ class ProjectService:
         workspace_id: UUID,
         actor_id: UUID,
         *,
-        status: ProjectStatus | None,
         limit: int,
         offset: int,
+        status: ProjectStatus | None = None,
+        search: str | None = None,
+        member_id: UUID | None = None,
+        sort_by: ProjectSortBy = "created_at",
+        sort_order: SortOrder = "desc",
     ) -> tuple[list[Project], int]:
         """Return a paginated, SQL-filtered view of projects the user may read."""
         with self.session.begin():
@@ -78,6 +84,10 @@ class ProjectService:
                 status=status,
                 limit=limit,
                 offset=offset,
+                search=search,
+                member_id=member_id,
+                sort_by=sort_by,
+                sort_order=sort_order,
             )
 
     def get_for_user(

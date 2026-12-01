@@ -1,12 +1,17 @@
 """Database access for workspace- and project-scoped tasks."""
 
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import InstrumentedAttribute
 
 from app.models.project_member import ProjectMember
 from app.models.task import Task
+from app.repositories.search import literal_contains_pattern
+from app.schemas.common import SortOrder
+from app.schemas.task import TaskPriority, TaskSortBy, TaskStatus
 
 
 class TaskRepository:
@@ -46,17 +51,46 @@ class TaskRepository:
         *,
         limit: int,
         offset: int,
+        status: TaskStatus | None = None,
+        priority: TaskPriority | None = None,
+        search: str | None = None,
+        assigned_to: UUID | None = None,
+        sort_by: TaskSortBy = "created_at",
+        sort_order: SortOrder = "desc",
     ) -> tuple[list[Task], int]:
         """Return a stable page and count within one workspace project."""
-        conditions = (
+        conditions = [
             Task.workspace_id == workspace_id,
             Task.project_id == project_id,
-        )
+        ]
+        if status is not None:
+            conditions.append(Task.status == status)
+        if priority is not None:
+            conditions.append(Task.priority == priority)
+        if search is not None:
+            conditions.append(
+                Task.title.ilike(
+                    literal_contains_pattern(search),
+                    escape="!",
+                )
+            )
+        if assigned_to is not None:
+            conditions.append(Task.assigned_to == assigned_to)
+
         total = self.session.scalar(select(func.count(Task.id)).where(*conditions))
+        sort_columns: dict[TaskSortBy, InstrumentedAttribute[Any]] = {
+            "created_at": Task.created_at,
+            "due_date": Task.due_date,
+        }
+        sort_column = sort_columns[sort_by]
+        primary_order = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+        if sort_by == "due_date":
+            primary_order = primary_order.nulls_last()
+        tie_breaker = Task.id.asc() if sort_order == "asc" else Task.id.desc()
         statement = (
             select(Task)
             .where(*conditions)
-            .order_by(Task.created_at.desc(), Task.id.desc())
+            .order_by(primary_order, tie_breaker)
             .limit(limit)
             .offset(offset)
         )

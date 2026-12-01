@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 TaskStatus = Literal["todo", "in_progress", "review", "done"]
 TaskPriority = Literal["low", "medium", "high", "urgent"]
+TaskSortBy = Literal["created_at", "due_date"]
 
 
 class TaskCreate(BaseModel):

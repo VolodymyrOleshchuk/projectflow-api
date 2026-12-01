@@ -1,15 +1,19 @@
 """Database access for workspace-scoped projects."""
 
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.project import Project
 from app.models.project_member import ProjectMember
 from app.models.workspace_member import WorkspaceMember
-from app.schemas.project import ProjectStatus
+from app.repositories.search import literal_contains_pattern
+from app.schemas.common import SortOrder
+from app.schemas.project import ProjectSortBy, ProjectStatus
 
 
 class ProjectRepository:
@@ -73,9 +77,13 @@ class ProjectRepository:
         workspace_id: UUID,
         user_id: UUID,
         *,
-        status: ProjectStatus | None,
         limit: int,
         offset: int,
+        status: ProjectStatus | None = None,
+        search: str | None = None,
+        member_id: UUID | None = None,
+        sort_by: ProjectSortBy = "created_at",
+        sort_order: SortOrder = "desc",
     ) -> tuple[list[Project], int]:
         """Count and page only projects readable by this workspace user."""
         conditions = [
@@ -84,12 +92,36 @@ class ProjectRepository:
         ]
         if status is not None:
             conditions.append(Project.status == status)
+        if search is not None:
+            conditions.append(
+                Project.name.ilike(
+                    literal_contains_pattern(search),
+                    escape="!",
+                )
+            )
+        if member_id is not None:
+            conditions.append(
+                exists().where(
+                    ProjectMember.workspace_id == Project.workspace_id,
+                    ProjectMember.project_id == Project.id,
+                    ProjectMember.user_id == member_id,
+                )
+            )
 
         total = self.session.scalar(select(func.count(Project.id)).where(*conditions))
+        sort_columns: dict[ProjectSortBy, InstrumentedAttribute[Any]] = {
+            "created_at": Project.created_at,
+            "deadline": Project.deadline,
+        }
+        sort_column = sort_columns[sort_by]
+        primary_order = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+        if sort_by == "deadline":
+            primary_order = primary_order.nulls_last()
+        tie_breaker = Project.id.asc() if sort_order == "asc" else Project.id.desc()
         statement = (
             select(Project)
             .where(*conditions)
-            .order_by(Project.created_at.desc(), Project.id.desc())
+            .order_by(primary_order, tie_breaker)
             .limit(limit)
             .offset(offset)
         )

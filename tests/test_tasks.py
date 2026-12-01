@@ -225,6 +225,20 @@ def test_task_openapi_documents_routes_security_and_schemas(
         ]
         == "#/components/schemas/TaskPage"
     )
+    assert {
+        parameter["name"]
+        for parameter in list_operation["parameters"]
+        if parameter["in"] == "query"
+    } == {
+        "limit",
+        "offset",
+        "status",
+        "priority",
+        "search",
+        "assigned_to",
+        "sort_by",
+        "sort_order",
+    }
     assert "400" in assignment_operation["responses"]
     assert spec["components"]["schemas"]["TaskStatusUpdate"]["properties"]["status"][
         "enum"
@@ -1004,3 +1018,264 @@ def test_concurrent_role_demotion_and_manager_write_recheck_current_role(
             assert task.priority in ("medium", "urgent")
     finally:
         _cleanup_seeded_rows(test_engine, (owner_id, admin_id), workspace_id)
+
+
+def test_task_filters_search_sorting_and_project_scoped_counts(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    member_a_id, member_a_token = create_account(auth_client, "member-a@example.com")
+    member_b_id, _ = create_account(auth_client, "member-b@example.com")
+    outsider_id, _ = create_account(auth_client, "outsider@example.com")
+    workspace_id = create_workspace(auth_client, owner_token)
+    for email in ("member-a@example.com", "member-b@example.com"):
+        assert (
+            add_workspace_member(
+                auth_client,
+                owner_token,
+                workspace_id,
+                email,
+            ).status_code
+            == 201
+        )
+    project_id = create_project(
+        auth_client,
+        owner_token,
+        workspace_id,
+    ).json()["id"]
+    for user_id in (member_a_id, member_b_id):
+        assert (
+            assign_project_member(
+                auth_client,
+                owner_token,
+                workspace_id,
+                project_id,
+                user_id,
+            ).status_code
+            == 201
+        )
+
+    task_specs: list[dict[str, str | None]] = [
+        {
+            "title": "Release 100% checklist",
+            "status": "in_progress",
+            "priority": "high",
+            "due_date": "2026-02-01",
+            "assigned_to": str(member_a_id),
+        },
+        {
+            "title": "Release X checklist",
+            "status": "in_progress",
+            "priority": "high",
+            "due_date": "2026-02-01",
+            "assigned_to": str(member_b_id),
+        },
+        {
+            "title": "follow_up review",
+            "status": "review",
+            "priority": "urgent",
+            "due_date": None,
+            "assigned_to": str(member_a_id),
+        },
+        {
+            "title": "Spec: %' OR 1=1 --",
+            "status": "done",
+            "priority": "low",
+            "due_date": "2025-12-01",
+        },
+        {
+            "title": "Release phase two",
+            "status": "in_progress",
+            "priority": "high",
+            "due_date": "2026-02-01",
+            "assigned_to": str(member_a_id),
+        },
+    ]
+    task_ids: list[str] = []
+    for task_spec in task_specs:
+        created = create_task(
+            auth_client,
+            owner_token,
+            workspace_id,
+            project_id,
+            **task_spec,
+        )
+        assert created.status_code == 201
+        task_ids.append(created.json()["id"])
+
+    other_project_id = create_project(
+        auth_client,
+        owner_token,
+        workspace_id,
+        "Other project",
+    ).json()["id"]
+    same_workspace_task = create_task(
+        auth_client,
+        owner_token,
+        workspace_id,
+        other_project_id,
+        title="Release 100% checklist",
+        status="in_progress",
+        priority="high",
+    )
+    assert same_workspace_task.status_code == 201
+    other_workspace_id = create_workspace(
+        auth_client,
+        owner_token,
+        "Other workspace",
+    )
+    other_workspace_project_id = create_project(
+        auth_client,
+        owner_token,
+        other_workspace_id,
+        "Other workspace project",
+    ).json()["id"]
+    other_workspace_task = create_task(
+        auth_client,
+        owner_token,
+        other_workspace_id,
+        other_workspace_project_id,
+        title="Release 100% checklist",
+        status="in_progress",
+        priority="high",
+    )
+    assert other_workspace_task.status_code == 201
+
+    path = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks"
+
+    def get_tasks(
+        token: str,
+        params: dict[str, str | int] | None = None,
+    ) -> Any:
+        response = auth_client.get(
+            path,
+            headers=bearer(token),
+            params=params,
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    assert get_tasks(owner_token, {"status": "in_progress"})["total"] == 3
+    assert get_tasks(owner_token, {"priority": "high"})["total"] == 3
+    assert (
+        get_tasks(
+            owner_token,
+            {"assigned_to": str(member_a_id)},
+        )["total"]
+        == 3
+    )
+    assert get_tasks(owner_token, {"search": "rElEaSe"})["total"] == 3
+
+    combined_params: dict[str, str | int] = {
+        "status": "in_progress",
+        "priority": "high",
+        "assigned_to": str(member_a_id),
+        "search": "RELEASE",
+        "sort_by": "due_date",
+        "sort_order": "asc",
+        "limit": 1,
+    }
+    first_page = get_tasks(member_a_token, combined_params)
+    second_page = get_tasks(
+        member_a_token,
+        {**combined_params, "offset": 1},
+    )
+    assert first_page["total"] == second_page["total"] == 2
+    assert first_page["limit"] == 1
+    assert first_page["offset"] == 0
+    assert {first_page["items"][0]["id"], second_page["items"][0]["id"]} == {
+        task_ids[0],
+        task_ids[4],
+    }
+    assert get_tasks(member_a_token, combined_params) == first_page
+    assert (
+        get_tasks(
+            member_a_token,
+            {"assigned_to": str(member_b_id)},
+        )["total"]
+        == 1
+    )
+    assert (
+        get_tasks(
+            member_a_token,
+            {"assigned_to": str(outsider_id)},
+        )["total"]
+        == 0
+    )
+
+    assert {
+        item["id"] for item in get_tasks(owner_token, {"search": "100%"})["items"]
+    } == {task_ids[0]}
+    assert {
+        item["id"] for item in get_tasks(owner_token, {"search": "_"})["items"]
+    } == {task_ids[2]}
+    assert {
+        item["id"]
+        for item in get_tasks(
+            owner_token,
+            {"search": "%' OR 1=1 --"},
+        )["items"]
+    } == {task_ids[3]}
+    assert get_tasks(owner_token, {"search": "missing task"})["total"] == 0
+
+    ascending = get_tasks(
+        owner_token,
+        {"sort_by": "due_date", "sort_order": "asc", "limit": 100},
+    )
+    descending = get_tasks(
+        owner_token,
+        {"sort_by": "due_date", "sort_order": "desc", "limit": 100},
+    )
+    ascending_items = ascending["items"]
+    descending_items = descending["items"]
+    same_due_date_ids = sorted([task_ids[0], task_ids[1], task_ids[4]])
+    assert ascending_items[0]["id"] == task_ids[3]
+    assert ascending_items[-1]["due_date"] is None
+    assert [
+        item["id"] for item in ascending_items if item["due_date"] == "2026-02-01"
+    ] == same_due_date_ids
+    assert descending_items[0]["id"] == same_due_date_ids[-1]
+    assert descending_items[-1]["due_date"] is None
+    assert [
+        item["id"] for item in descending_items if item["due_date"] == "2026-02-01"
+    ] == list(reversed(same_due_date_ids))
+
+    for sort_order, reverse in (("asc", False), ("desc", True)):
+        created_at_page = get_tasks(
+            owner_token,
+            {
+                "sort_by": "created_at",
+                "sort_order": sort_order,
+                "limit": 100,
+            },
+        )
+        keys = [(item["created_at"], item["id"]) for item in created_at_page["items"]]
+        assert keys == sorted(keys, reverse=reverse)
+
+
+def test_task_list_rejects_invalid_filter_sort_and_pagination_values(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    workspace_id = create_workspace(auth_client, owner_token)
+    project_id = create_project(
+        auth_client,
+        owner_token,
+        workspace_id,
+    ).json()["id"]
+    path = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks"
+    invalid_parameters: list[dict[str, str | int]] = [
+        {"status": "blocked"},
+        {"priority": "critical"},
+        {"assigned_to": "not-a-uuid"},
+        {"sort_by": "title"},
+        {"sort_order": "sideways"},
+        {"search": ""},
+        {"search": "x" * 101},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+    ]
+    for params in invalid_parameters:
+        response = auth_client.get(path, headers=bearer(owner_token), params=params)
+        assert response.status_code == 422, params

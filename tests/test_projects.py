@@ -136,6 +136,19 @@ def test_project_openapi_documents_bearer_errors_and_response_models(
         ]
         == "#/components/schemas/ProjectPage"
     )
+    assert {
+        parameter["name"]
+        for parameter in list_operation["parameters"]
+        if parameter["in"] == "query"
+    } == {
+        "limit",
+        "offset",
+        "status",
+        "search",
+        "member_id",
+        "sort_by",
+        "sort_order",
+    }
     assert (
         add_member_operation["responses"]["409"]["content"]["application/json"][
             "schema"
@@ -1291,3 +1304,243 @@ def test_workspace_removal_lock_prevents_concurrent_project_write(
         remover.join(timeout=15)
         updater.join(timeout=15)
         _cleanup_seeded_rows(test_engine, (owner_id, member_id), workspace_id)
+
+
+def test_project_filters_search_sorting_and_accessible_counts(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    _, admin_token = create_account(auth_client, "admin@example.com")
+    member_a_id, member_a_token = create_account(auth_client, "member-a@example.com")
+    member_b_id, _ = create_account(auth_client, "member-b@example.com")
+    outsider_id, _ = create_account(auth_client, "outsider@example.com")
+    workspace_id = create_workspace(auth_client, owner_token)
+    assert (
+        add_workspace_member(
+            auth_client,
+            owner_token,
+            workspace_id,
+            "admin@example.com",
+            role="admin",
+        ).status_code
+        == 201
+    )
+    for email in ("member-a@example.com", "member-b@example.com"):
+        assert (
+            add_workspace_member(
+                auth_client,
+                owner_token,
+                workspace_id,
+                email,
+            ).status_code
+            == 201
+        )
+
+    project_specs: list[tuple[str, str, str | None]] = [
+        ("Roadmap 100% Done", "active", "2026-03-10"),
+        ("Roadmap X Done", "active", "2026-03-10"),
+        ("Road_map Backlog", "archived", None),
+        ("Needle Project", "active", "2025-01-01"),
+        ("Roadmap %' OR 1=1 --", "planning", None),
+        ("Roadmap Phase Two", "active", "2026-03-10"),
+    ]
+    project_ids: list[str] = []
+    for name, project_status, deadline in project_specs:
+        fields: dict[str, object] = {"status": project_status}
+        if deadline is not None:
+            fields["deadline"] = deadline
+        created = create_project(
+            auth_client,
+            owner_token,
+            workspace_id,
+            name,
+            **fields,
+        )
+        assert created.status_code == 201
+        project_ids.append(created.json()["id"])
+
+    member_a_project_ids = (project_ids[0], project_ids[2], project_ids[5])
+    for project_id in member_a_project_ids:
+        assert (
+            assign_project_member(
+                auth_client,
+                owner_token,
+                workspace_id,
+                project_id,
+                member_a_id,
+            ).status_code
+            == 201
+        )
+    assert (
+        assign_project_member(
+            auth_client,
+            owner_token,
+            workspace_id,
+            project_ids[1],
+            member_b_id,
+        ).status_code
+        == 201
+    )
+
+    other_workspace_id = create_workspace(
+        auth_client,
+        owner_token,
+        "Other workspace",
+    )
+    other_workspace_project = create_project(
+        auth_client,
+        owner_token,
+        other_workspace_id,
+        "Roadmap 100% Done",
+        status="active",
+        deadline="2026-03-10",
+    )
+    assert other_workspace_project.status_code == 201
+    path = f"/api/v1/workspaces/{workspace_id}/projects"
+
+    def get_projects(
+        token: str,
+        params: dict[str, str | int] | None = None,
+    ) -> Any:
+        response = auth_client.get(
+            path,
+            headers=bearer(token),
+            params=params,
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    active = get_projects(owner_token, {"status": "active", "limit": 100})
+    assert active["total"] == 4
+    assert all(item["status"] == "active" for item in active["items"])
+
+    case_insensitive = get_projects(owner_token, {"search": "rOaDmAp"})
+    assert case_insensitive["total"] == 4
+    assert {item["id"] for item in case_insensitive["items"]} == {
+        project_ids[0],
+        project_ids[1],
+        project_ids[4],
+        project_ids[5],
+    }
+    assert get_projects(owner_token, {"member_id": str(member_a_id)})["total"] == 3
+    assert (
+        get_projects(
+            admin_token,
+            {"status": "active", "search": "roadmap"},
+        )["total"]
+        == 3
+    )
+
+    combined_params: dict[str, str | int] = {
+        "status": "active",
+        "search": "ROADMAP",
+        "member_id": str(member_a_id),
+        "sort_by": "deadline",
+        "sort_order": "asc",
+        "limit": 1,
+    }
+    first_page = get_projects(owner_token, combined_params)
+    second_page = get_projects(
+        owner_token,
+        {**combined_params, "offset": 1},
+    )
+    assert first_page["total"] == second_page["total"] == 2
+    assert first_page["limit"] == 1
+    assert first_page["offset"] == 0
+    assert {first_page["items"][0]["id"], second_page["items"][0]["id"]} == {
+        project_ids[0],
+        project_ids[5],
+    }
+    assert get_projects(owner_token, combined_params) == first_page
+
+    member_search = get_projects(member_a_token, {"search": "roadmap"})
+    assert member_search["total"] == 2
+    assert {item["id"] for item in member_search["items"]} == {
+        project_ids[0],
+        project_ids[5],
+    }
+    assert get_projects(member_a_token, {"search": "Needle"}) == {
+        "items": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0,
+    }
+    for hidden_member_id in (member_b_id, outsider_id):
+        assert (
+            get_projects(
+                member_a_token,
+                {"member_id": str(hidden_member_id)},
+            )["total"]
+            == 0
+        )
+
+    assert {
+        item["id"] for item in get_projects(owner_token, {"search": "%"})["items"]
+    } == {project_ids[0], project_ids[4]}
+    assert {
+        item["id"] for item in get_projects(owner_token, {"search": "_"})["items"]
+    } == {project_ids[2]}
+    assert {
+        item["id"]
+        for item in get_projects(
+            owner_token,
+            {"search": "%' OR 1=1 --"},
+        )["items"]
+    } == {project_ids[4]}
+    assert get_projects(owner_token, {"search": "no matching project"})["total"] == 0
+
+    ascending = get_projects(
+        owner_token,
+        {"sort_by": "deadline", "sort_order": "asc", "limit": 100},
+    )
+    descending = get_projects(
+        owner_token,
+        {"sort_by": "deadline", "sort_order": "desc", "limit": 100},
+    )
+    ascending_items = ascending["items"]
+    descending_items = descending["items"]
+    same_deadline_ids = sorted([project_ids[0], project_ids[1], project_ids[5]])
+    assert ascending_items[0]["id"] == project_ids[3]
+    assert all(item["deadline"] is None for item in ascending_items[-2:])
+    assert [
+        item["id"] for item in ascending_items if item["deadline"] == "2026-03-10"
+    ] == same_deadline_ids
+    assert descending_items[0]["id"] == same_deadline_ids[-1]
+    assert all(item["deadline"] is None for item in descending_items[-2:])
+    assert [
+        item["id"] for item in descending_items if item["deadline"] == "2026-03-10"
+    ] == list(reversed(same_deadline_ids))
+
+    for sort_order, reverse in (("asc", False), ("desc", True)):
+        created_at_page = get_projects(
+            owner_token,
+            {
+                "sort_by": "created_at",
+                "sort_order": sort_order,
+                "limit": 100,
+            },
+        )
+        keys = [(item["created_at"], item["id"]) for item in created_at_page["items"]]
+        assert keys == sorted(keys, reverse=reverse)
+
+
+def test_project_list_rejects_invalid_filter_sort_and_pagination_values(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "owner@example.com")
+    workspace_id = create_workspace(auth_client, owner_token)
+    path = f"/api/v1/workspaces/{workspace_id}/projects"
+    invalid_parameters: list[dict[str, str | int]] = [
+        {"status": "blocked"},
+        {"member_id": "not-a-uuid"},
+        {"sort_by": "name"},
+        {"sort_order": "sideways"},
+        {"search": ""},
+        {"search": "x" * 101},
+        {"limit": 0},
+        {"limit": 101},
+        {"offset": -1},
+    ]
+    for params in invalid_parameters:
+        response = auth_client.get(path, headers=bearer(owner_token), params=params)
+        assert response.status_code == 422, params

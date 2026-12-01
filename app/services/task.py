@@ -12,9 +12,11 @@ from app.repositories.project_member import ProjectMemberRepository
 from app.repositories.task import TaskRepository
 from app.repositories.user import UserRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
+from app.schemas.common import SortOrder
 from app.schemas.task import (
     TaskCreate,
     TaskPriority,
+    TaskSortBy,
     TaskStatus,
     TaskUpdate,
 )
@@ -103,6 +105,12 @@ class TaskService:
         *,
         limit: int,
         offset: int,
+        status: TaskStatus | None = None,
+        priority: TaskPriority | None = None,
+        search: str | None = None,
+        assigned_to: UUID | None = None,
+        sort_by: TaskSortBy = "created_at",
+        sort_order: SortOrder = "desc",
     ) -> tuple[list[Task], int]:
         """List tasks only after database-backed access to their project."""
         with self.session.begin():
@@ -117,6 +125,12 @@ class TaskService:
                 project_id,
                 limit=limit,
                 offset=offset,
+                status=status,
+                priority=priority,
+                search=search,
+                assigned_to=assigned_to,
+                sort_by=sort_by,
+                sort_order=sort_order,
             )
 
     def get_for_user(
