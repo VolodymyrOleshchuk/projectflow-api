@@ -1,0 +1,71 @@
+"""FastAPI application factory and application entry point."""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
+
+from app.api.v1.router import api_router
+from app.core.config import get_settings
+from app.core.exceptions import (
+    ApplicationError,
+    application_error_handler,
+    http_exception_handler,
+    request_validation_exception_handler,
+    unexpected_exception_handler,
+)
+from app.core.logging import configure_logging
+
+logger = logging.getLogger(__name__)
+
+
+def create_app() -> FastAPI:
+    """Create and configure the ProjectFlow API application."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        logger.info("Starting %s", settings.app_name)
+        try:
+            yield
+        finally:
+            logger.info("Shutting down %s", settings.app_name)
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        debug=settings.debug,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+        lifespan=lifespan,
+    )
+    app.include_router(api_router, prefix="/api/v1")
+
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(
+        RequestValidationError, request_validation_exception_handler
+    )
+    app.add_exception_handler(ApplicationError, application_error_handler)
+    app.add_exception_handler(Exception, unexpected_exception_handler)
+
+    @app.middleware("http")
+    async def safely_handle_unexpected_errors(
+        request: Request,
+        call_next: RequestResponseEndpoint,
+    ) -> Response:
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            return await unexpected_exception_handler(request, exc)
+
+    return app
+
+
+app = create_app()
