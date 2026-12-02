@@ -43,6 +43,8 @@ jobs:
           cache: pip
       - name: Install project and development dependencies
         run: python -m pip install -e ".[dev]"
+      - name: Check dependency compatibility
+        run: python -m pip check
       - name: Create isolated test database
         run: >-
           python -c "import psycopg; connection = psycopg.connect('postgresql://projectflow:projectflow_ci_only@127.0.0.1:5432/projectflow', autocommit=True); connection.execute('CREATE DATABASE projectflow_test'); connection.close()"
@@ -50,7 +52,7 @@ jobs:
         run: python -m ruff check .
       - name: Check Ruff formatting
         run: python -m ruff format --check .
-      - name: Run PostgreSQL, Redis cache, and rate-limit tests with coverage
+      - name: Run full suite including separate Celery worker integration
         run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml
       - name: Check Alembic metadata
         env:

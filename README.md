@@ -14,10 +14,11 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - PostgreSQL-backed filtering, search, sorting, and pagination.
 - Optional Redis caching for project and task lists, with current authorization checks.
 - Redis-backed IP rate limits for login, registration, and refresh.
+- Celery Worker/Beat processing for refresh-token retention cleanup.
 
 ## Tech stack
 
-Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Docker Compose, Pytest, Ruff, and GitHub Actions.
+Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Redis, Celery, Docker Compose, Pytest, Ruff, and GitHub Actions.
 
 ## Quick start with Docker
 
@@ -27,7 +28,7 @@ From the repository root, with Docker and Docker Compose installed:
 docker compose up --build -d
 ```
 
-Compose starts PostgreSQL and Redis, waits for PostgreSQL readiness, applies Alembic migrations, and starts the API. Redis is optional for API readiness. No `.env` file is required for the default local setup.
+Compose starts PostgreSQL and Redis, applies migrations, and starts the API. Separate Celery Worker and Beat services start after backend readiness confirms migrations completed. API readiness does not depend on Redis or workers. No `.env` file is required for the default local setup.
 
 | Resource | URL |
 | --- | --- |
@@ -119,9 +120,10 @@ stores only indexed SHA-256 hashes, family IDs, replacement links, and UTC
 timestamps. Fast hashing is appropriate for these random secrets; passwords
 continue to use Argon2id. Token responses disable caching. Keep both tokens
 private, send them only over HTTPS outside local development, and avoid URLs,
-logs, or insecure client storage. Automatic cleanup of expired/revoked rows and
-individual access JWT revocation are not implemented. Retained rotation records
-allow reuse detection. Migration `0009_create_refresh_tokens` follows 0008;
+logs, or insecure client storage. Celery removes fully expired families after
+retention; active and recently expired rotation records remain available for
+reuse detection. Individual access JWT revocation is not implemented.
+Migration `0009_create_refresh_tokens` follows 0008;
 downgrading it removes refresh sessions without deleting users or business data.
 
 ## Local development (Windows PowerShell)
@@ -166,6 +168,10 @@ See [`.env.example`](.env.example) for the full list of local settings.
 | `RATE_LIMIT_LOGIN_REQUESTS` | Login requests per IP/window; positive integer, defaults to 10. |
 | `RATE_LIMIT_REGISTER_REQUESTS` | Registration requests per IP/window; positive integer, defaults to 5. |
 | `RATE_LIMIT_REFRESH_REQUESTS` | Refresh requests per IP/window; positive integer, defaults to 30. |
+| `CELERY_BROKER_URL` | Redis broker URL with an explicit nonzero database and no query/fragment; defaults to `redis://127.0.0.1:6379/1` locally, `redis://redis:6379/1` in Compose. |
+| `REFRESH_TOKEN_CLEANUP_ENABLED` | Schedule/execute cleanup; defaults to `true`; disabling also makes manual deliveries no-ops. |
+| `REFRESH_TOKEN_CLEANUP_INTERVAL_SECONDS` | Positive schedule interval; defaults to 3600 seconds. |
+| `REFRESH_TOKEN_RETENTION_DAYS` | Positive retention after the whole family expires; defaults to 7 days. |
 | `POSTGRES_*`, `BACKEND_PORT` | Local Docker Compose database settings and exposed ports. |
 | `TEST_DATABASE_URL` | Separate PostgreSQL database ending in `_test`. |
 
@@ -391,6 +397,64 @@ IP limits provide basic abuse protection, not a complete defense against
 distributed brute force. NATs can group legitimate users; changing IPs can bypass
 counters. Fixed windows allow bursts approaching twice the limit around a window
 boundary; this is not a sliding-window algorithm.
+
+## Background refresh-token cleanup
+
+Celery Beat publishes `projectflow.cleanup_refresh_tokens` to Redis database 1;
+a separate Celery Worker executes it against PostgreSQL. Cache/rate-limit keys
+remain in database 0. Both services reuse the backend image and environment,
+wait for migrations via backend health, and expose no additional ports. Run only
+one Beat instance per schedule. On Windows, use Docker for Worker/Beat;
+[native Windows is not officially supported by Celery](https://docs.celeryq.dev/en/stable/getting-started/introduction.html#what-do-i-need).
+
+Every hour by default, the worker opens its own SQLAlchemy session and explicit
+transaction. A family is eligible only when **every** record's `expires_at` is
+strictly earlier than UTC now minus 7 retention days. Revocation alone is not
+enough. Active/recently expired families retain their entire reuse-detection
+history. Users and business data are never deleted.
+
+Each run selects at most 100 families, scoped by both user and family ID, locks
+parent users in order with `SKIP LOCKED`, rechecks eligibility, and deletes whole
+chains. Busy users wait for a later run. Duplicate/concurrent deliveries are safe;
+failures roll back the batch. Large backlogs need multiple runs; an individual
+large chain can still be expensive. SQL statement/lock timeouts are 10/1 seconds.
+
+Start, inspect, and enqueue manually (the enqueue command performs real cleanup):
+
+```bash
+docker compose up --build -d
+docker compose exec -T worker celery -A app.core.celery_app:celery_app inspect ping
+docker compose exec -T worker celery -A app.core.celery_app:celery_app call projectflow.cleanup_refresh_tokens
+docker compose logs worker beat
+```
+
+The command returns a task ID; logs report removed-record counts. No public
+maintenance endpoint or result backend is provided. The settings above control
+retention/scheduling. JSON is the only accepted serializer. `rediss://` requires
+certificate verification. Logical databases separate keys rather than access
+permissions; trusted producers with broker access can enqueue maintenance jobs.
+
+Scheduling uses UTC. Linux prefork workers enforce 30/40-second soft/hard task
+limits. Transient PostgreSQL connection, serialization, deadlock, resource, and
+timeout errors retry at most three times with 5/10/20-second backoff; other errors
+stop with generic messages. Task logs omit tokens, hashes, credentials, SQL
+parameters, and personal data. Late acknowledgement and worker-loss redelivery
+allow duplicate delivery; this is not exactly-once execution. Redis visibility
+timeout is 300 seconds, with one prefetched job per worker process.
+
+Broker connect/socket timeouts are 1 second; connection/publish retries are
+bounded to three. Outages delay/prevent enqueueing and may stop workers after
+retry exhaustion; restart stopped processes after Redis recovers. Eligible rows
+remain in PostgreSQL for later runs. Development Redis persistence is disabled,
+so restarts can lose queued jobs. Beat's container-local schedule file resets
+timing on recreation; missed runs are not durably replayed. Production needs
+durable broker storage, monitoring, and an appropriate restart policy.
+
+The full suite includes retention, rollback, retry, and concurrency coverage plus
+a separate-process Celery integration test using real Redis, a random queue in
+test Redis database 1, and a newly created PostgreSQL test database. The test role
+needs `CREATEDB`; the fixture drops only its own database and queue keys. Eager
+mode is not used for delivery verification. GitHub Actions runs this test too.
 
 ## Security and limitations
 

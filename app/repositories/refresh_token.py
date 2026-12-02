@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.models.refresh_token import RefreshToken
@@ -19,6 +19,41 @@ class RefreshTokenRepository:
         self.session.add(token)
         self.session.flush()
         return token
+
+    def expired_families(
+        self, cutoff: datetime, *, limit: int
+    ) -> list[tuple[UUID, UUID]]:
+        """Bound the number of candidate families, never individual chain records."""
+        rows = self.session.execute(
+            select(RefreshToken.user_id, RefreshToken.family_id)
+            .group_by(RefreshToken.user_id, RefreshToken.family_id)
+            .having(func.max(RefreshToken.expires_at) < cutoff)
+            .order_by(
+                func.max(RefreshToken.expires_at),
+                RefreshToken.user_id,
+                RefreshToken.family_id,
+            )
+            .limit(limit)
+        )
+        return [(row.user_id, row.family_id) for row in rows]
+
+    def delete_expired_families(
+        self, families: list[tuple[UUID, UUID]], cutoff: datetime
+    ) -> int:
+        """Recheck whole-family expiry after the caller locks the parent users."""
+        eligible = (
+            select(RefreshToken.user_id, RefreshToken.family_id)
+            .where(tuple_(RefreshToken.user_id, RefreshToken.family_id).in_(families))
+            .group_by(RefreshToken.user_id, RefreshToken.family_id)
+            .having(func.max(RefreshToken.expires_at) < cutoff)
+        )
+        result = self.session.execute(
+            delete(RefreshToken).where(
+                tuple_(RefreshToken.user_id, RefreshToken.family_id).in_(eligible)
+            ),
+            execution_options={"synchronize_session": False},
+        )
+        return result.rowcount
 
     def get_by_hash(
         self,

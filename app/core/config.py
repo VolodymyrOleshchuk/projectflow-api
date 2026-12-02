@@ -3,8 +3,9 @@
 import secrets
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
 
     app_name: str = "ProjectFlow API"
@@ -39,6 +41,33 @@ class Settings(BaseSettings):
     rate_limit_login_requests: int = Field(default=10, ge=1)
     rate_limit_register_requests: int = Field(default=5, ge=1)
     rate_limit_refresh_requests: int = Field(default=30, ge=1)
+    celery_broker_url: str = Field(default="redis://127.0.0.1:6379/1", repr=False)
+    refresh_token_cleanup_enabled: bool = True
+    refresh_token_cleanup_interval_seconds: int = Field(default=3600, ge=1)
+    refresh_token_retention_days: int = Field(default=7, ge=1)
+
+    @field_validator("celery_broker_url")
+    @classmethod
+    def validate_celery_broker(cls, value: str) -> str:
+        """Require an explicit nonzero Redis database, separate from cache defaults."""
+        try:
+            url = urlsplit(value)
+            valid = (
+                url.scheme in {"redis", "rediss"}
+                and bool(url.hostname)
+                and (url.port is None or 1 <= url.port <= 65535)
+                and int(url.path.removeprefix("/")) >= 1
+                and not url.query
+                and not url.fragment
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(
+                "CELERY_BROKER_URL must use redis/rediss with an explicit nonzero "
+                "database and no query or fragment"
+            )
+        return value
 
     @model_validator(mode="after")
     def validate_jwt_configuration(self) -> "Settings":

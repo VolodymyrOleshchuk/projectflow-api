@@ -32,10 +32,11 @@ services:
       retries: 10
 
   backend:
+    image: projectflow-api-backend
     build:
       context: .
       dockerfile: Dockerfile
-    environment:
+    environment: &application-environment
       APP_NAME: ${APP_NAME:-ProjectFlow API}
       APP_VERSION: ${APP_VERSION:-0.1.0}
       ENVIRONMENT: ${ENVIRONMENT:-development}
@@ -54,6 +55,10 @@ services:
       RATE_LIMIT_LOGIN_REQUESTS: ${RATE_LIMIT_LOGIN_REQUESTS:-10}
       RATE_LIMIT_REGISTER_REQUESTS: ${RATE_LIMIT_REGISTER_REQUESTS:-5}
       RATE_LIMIT_REFRESH_REQUESTS: ${RATE_LIMIT_REFRESH_REQUESTS:-30}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/1}
+      REFRESH_TOKEN_CLEANUP_ENABLED: ${REFRESH_TOKEN_CLEANUP_ENABLED:-true}
+      REFRESH_TOKEN_CLEANUP_INTERVAL_SECONDS: ${REFRESH_TOKEN_CLEANUP_INTERVAL_SECONDS:-3600}
+      REFRESH_TOKEN_RETENTION_DAYS: ${REFRESH_TOKEN_RETENTION_DAYS:-7}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-projectflow}:${POSTGRES_PASSWORD:-projectflow}@db:5432/${POSTGRES_DB:-projectflow}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
@@ -74,6 +79,32 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
+
+  worker:
+    image: projectflow-api-backend
+    environment: *application-environment
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=2", "--hostname=worker@%h"]
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.core.celery_app:celery_app inspect ping --destination worker@$$(hostname) --timeout 2"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  beat:
+    image: projectflow-api-backend
+    environment: *application-environment
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/projectflow-celerybeat-schedule", "--pidfile=/tmp/projectflow-celerybeat.pid"]
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   test-redis:
     profiles: ["integration-test"]

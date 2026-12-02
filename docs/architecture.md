@@ -1,8 +1,10 @@
 # Architecture Notes
 
 These notes describe the current implementation, not a future design. The
-application is a modular monolith: one FastAPI process, one PostgreSQL database,
-and modules grouped by responsibility.
+application is a modular monolith with modules grouped by responsibility.
+FastAPI handles HTTP; separate Celery Worker and Beat processes handle scheduled
+maintenance. PostgreSQL owns persistent data; Redis provides caching, counters,
+and the task broker.
 
 ## HTTP request flow
 
@@ -203,6 +205,54 @@ Fixed windows permit boundary bursts approaching twice the limit. Shared NATs
 may affect legitimate users; IP rotation and distributed brute force need
 additional defenses. Real Redis tests use unique namespaces and cover concurrent
 requests and recovery. Unrelated tests disable the limiter.
+
+## Background processing
+
+[`celery_app`](../app/core/celery_app.py) configures standalone Worker and Beat
+services using the backend image. They wait for backend health, which follows
+successful migrations. FastAPI does not start Celery and worker availability does
+not determine API readiness. Broker messages use Redis database 1 and the
+`projectflow:celery:` prefix; cache/rate-limit keys default to database 0. Only
+JSON is accepted and no result backend is enabled. Logical databases separate
+keys, not permissions; broker access is trusted.
+
+Beat publishes [`cleanup_refresh_tokens`](../app/tasks/refresh_tokens.py) every
+3600 seconds. `CELERY_BROKER_URL`, `REFRESH_TOKEN_CLEANUP_ENABLED`,
+`REFRESH_TOKEN_CLEANUP_INTERVAL_SECONDS`, and `REFRESH_TOKEN_RETENTION_DAYS`
+configure it. Disabling cleanup removes its schedule and makes deliveries no-ops.
+Only one Beat instance should own a schedule. Its local schedule file is ephemeral
+across container recreation. The README includes the manual enqueue command.
+
+Each task opens/closes its own `SessionLocal`. The
+[`cleanup service`](../app/services/refresh_token_cleanup.py) owns a transaction:
+select at most 100 candidate families, lock parent users in ID order with
+`FOR UPDATE SKIP LOCKED`, recheck expiry, and delete complete chains. The
+[repository](../app/repositories/refresh_token.py) groups by `(user_id, family_id)`
+and requires `max(expires_at) < now_utc - retention` (7 days by default). Locks
+follow authentication's user-before-token order. Busy users are deferred;
+duplicate/concurrent jobs cannot split active chains. Active/recent families
+retain all reuse-detection records; users/business data are unaffected.
+
+The batch commits atomically or rolls back. Statement/lock timeouts are 10/1
+seconds. Transient PostgreSQL failures retry at most three times with 5/10/20
+second backoff. Other failures stop. Logs report counts and generic errors without
+sensitive exception details. Prefork children reset inherited database pools and
+dispose them at shutdown. Large backlogs need multiple batches, and one very
+large family may still require tuning.
+
+Late acknowledgement and worker-loss redelivery permit duplicates; execution is
+not exactly once. JSON jobs carry no credentials or personal/token data. Linux
+prefork execution has 30/40-second soft/hard limits and a 300-second Redis visibility
+timeout. Broker connect/socket timeouts are 1 second; connection/publish retries
+are bounded to three. Outages can prevent delivery or stop workers after retry
+exhaustion; operators restart stopped processes after recovery. PostgreSQL keeps
+eligible rows for subsequent runs. Development Redis can lose messages on restart;
+there is no durable missed-run replay or result history. Production needs durable
+broker storage and monitoring.
+
+Tests use PostgreSQL for retention/rollback/concurrency and a real separate Celery
+process with a random queue and fresh test database for delivery/idempotence.
+They never enqueue cleanup against development data.
 
 ## Engineering trade-offs
 

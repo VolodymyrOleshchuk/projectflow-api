@@ -1,5 +1,6 @@
 """Database access for user records."""
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import select
@@ -31,6 +32,17 @@ class UserRepository:
     def get_by_email(self, email: str) -> User | None:
         """Find a user by normalized email."""
         return self.session.scalar(select(User).where(User.email == email))
+
+    def lock_available_ids(self, user_ids: Sequence[UUID]) -> set[UUID]:
+        """Maintenance skips users currently involved in authentication writes."""
+        return set(
+            self.session.scalars(
+                select(User.id)
+                .where(User.id.in_(user_ids))
+                .order_by(User.id)
+                .with_for_update(skip_locked=True)
+            )
+        )
 
     def add(self, user: User) -> User:
         """Add a user to the current transaction."""
