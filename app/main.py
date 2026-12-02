@@ -22,6 +22,7 @@ from app.core.exceptions import (
     unexpected_exception_handler,
 )
 from app.core.logging import configure_logging
+from app.core.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +36,11 @@ def create_app() -> FastAPI:
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         logger.info("Starting %s", settings.app_name)
         await run_in_threadpool(application.state.response_cache.start)
+        await run_in_threadpool(application.state.rate_limiter.start)
         try:
             yield
         finally:
+            await run_in_threadpool(application.state.rate_limiter.close)
             await run_in_threadpool(application.state.response_cache.close)
             logger.info("Shutting down %s", settings.app_name)
 
@@ -52,6 +55,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(api_router, prefix="/api/v1")
     app.state.response_cache = ResponseCache(settings)
+    app.state.rate_limiter = RateLimiter(settings)
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(

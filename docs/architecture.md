@@ -13,6 +13,8 @@ and modules grouped by responsibility.
 3. A route validates path, query, and JSON input with FastAPI and Pydantic.
    For example, [`list_projects()`](../app/api/v1/projects.py#L69) parses
    filters and calls `ProjectService.list_for_user()`.
+   Login, registration, and refresh run an IP rate-limit dependency before
+   calling their authentication service; rejected attempts never reach it.
 4. Protected routes use
    [`get_current_active_user()`](../app/dependencies/auth.py#L18) to validate a
    bearer token and load the current active account.
@@ -163,6 +165,45 @@ expiry. Direct SQL changes bypass invalidation. This is an optional optimization
 without a distributed transaction or durable retry mechanism. Redis tests use
 real Redis with unique namespaces and remove only their own keys.
 
+## Redis authentication rate limits
+
+[`RateLimiter`](../app/core/rate_limit.py) is a synchronous application-scoped
+component, used by the [auth dependency](../app/dependencies/rate_limit.py).
+Login, registration, and refresh have independent per-IP limits of 10, 5, and
+30 requests per 60 seconds. `RATE_LIMIT_ENABLED`, `RATE_LIMIT_WINDOW_SECONDS`,
+`RATE_LIMIT_LOGIN_REQUESTS`, `RATE_LIMIT_REGISTER_REQUESTS`, and
+`RATE_LIMIT_REFRESH_REQUESTS` configure them; window and limits must be positive.
+`CACHE_ENABLED` does not affect limiting.
+
+One Lua call atomically increments a counter, sets its fixed-window expiration,
+and reads remaining milliseconds. The first request starts the window; later
+attempts do not extend it. Exceeding the limit raises the centralized application
+error with HTTP 429, `RATE_LIMIT_EXCEEDED`, and `Retry-After` seconds rounded up
+from TTL. Successful/failed attempts reaching the dependency count, including
+field validation errors; malformed JSON rejected beforehand does not. Logout,
+health/readiness, docs, and business routes do not use this dependency.
+
+Keys use the separate `projectflow:rate-limit:v1` namespace, endpoint name, and
+client IP digest. No request bodies, email addresses, passwords, or tokens enter
+keys or logs. ASGI supplies the client address; raw forwarding headers are
+ignored. Default Docker/local commands disable proxy headers. A reverse-proxy
+deployment must explicitly configure Uvicorn proxy headers and a trusted IP
+list, restrict direct backend access, and avoid wildcard trust. Otherwise users
+behind a proxy share its IP counter.
+
+Cache and limiter each own a pool built by the same
+[Redis connection helper](../app/core/redis.py): 20 connections, 0.2-second
+connect/socket timeouts, no retries, and lifespan cleanup. Failures log a generic
+warning and fail open without changing PostgreSQL auth. Recovery resumes
+counters; attempts during outages are uncounted. Redis is not a readiness
+dependency, and local Redis restarts reset these ephemeral counters. Production
+may require a stricter failure policy.
+
+Fixed windows permit boundary bursts approaching twice the limit. Shared NATs
+may affect legitimate users; IP rotation and distributed brute force need
+additional defenses. Real Redis tests use unique namespaces and cover concurrent
+requests and recovery. Unrelated tests disable the limiter.
+
 ## Engineering trade-offs
 
 - Synchronous SQLAlchemy sessions and synchronous database handlers match the
@@ -178,6 +219,6 @@ real Redis with unique namespaces and remove only their own keys.
   revokes a refresh family; existing access JWTs remain valid until expiry.
   Password changes invalidate access JWTs and revoke all refresh sessions under
   the same user row lock used for token issuance. Email verification, password
-  recovery, MFA, and rate limiting are outside the current scope.
+  recovery and MFA are outside the current scope.
 - Project and task statuses permit any valid transition. A workflow state
   machine is not part of this implementation.

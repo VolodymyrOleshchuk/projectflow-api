@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.responses import error_responses
 from app.dependencies.database import get_db
+from app.dependencies.rate_limit import rate_limit
 from app.schemas.auth import (
     LoginRequest,
     LogoutResponse,
@@ -24,7 +25,8 @@ router = APIRouter(prefix="/auth")
     "/register",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(409, 422, 500),
+    responses=error_responses(409, 422, 429, 500),
+    dependencies=[Depends(rate_limit("register"))],
 )
 def register(
     request: RegisterRequest,
@@ -37,7 +39,8 @@ def register(
 @router.post(
     "/login",
     response_model=TokenResponse,
-    responses=error_responses(401, 422, 500),
+    responses=error_responses(401, 422, 429, 500),
+    dependencies=[Depends(rate_limit("login"))],
 )
 def login(
     request: LoginRequest,
@@ -53,7 +56,8 @@ def login(
 @router.post(
     "/refresh",
     response_model=TokenResponse,
-    responses=error_responses(401, 422, 500),
+    responses=error_responses(401, 422, 429, 500),
+    dependencies=[Depends(rate_limit("refresh"))],
 )
 def refresh(
     request: RefreshTokenRequest,

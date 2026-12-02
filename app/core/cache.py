@@ -7,13 +7,12 @@ from typing import Literal, TypeVar
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ValidationError
-from redis import ConnectionPool, Redis
-from redis.backoff import NoBackoff
+from redis import Redis
 from redis.exceptions import RedisError
-from redis.retry import Retry
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.redis import create_redis_client
 
 logger = logging.getLogger(__name__)
 Page = TypeVar("Page", bound=BaseModel)
@@ -35,17 +34,7 @@ class ResponseCache:
         if not self.enabled or self.client is not None:
             return
         try:
-            pool = ConnectionPool.from_url(self.url, protocol=2)
-            # URL query options must not override the application's time bounds.
-            pool.connection_kwargs.update(
-                decode_responses=True,
-                socket_connect_timeout=0.2,
-                socket_timeout=0.2,
-                retry=Retry(NoBackoff(), 0),
-                protocol=2,
-            )
-            pool.max_connections = 20
-            self.client = Redis.from_pool(pool)
+            self.client = create_redis_client(self.url)
             self.client.ping()
         except (RedisError, ValueError, UnicodeError):
             self._unavailable()

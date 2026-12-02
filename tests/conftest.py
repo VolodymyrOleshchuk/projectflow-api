@@ -8,6 +8,7 @@ import pytest
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis import Redis
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, Connection, Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from alembic import command
 from app.core.cache import ResponseCache
 from app.core.config import get_settings
+from app.core.rate_limit import RateLimiter
 from app.dependencies.database import get_db
 from app.main import create_app
 
@@ -26,6 +28,9 @@ def app() -> FastAPI:
     application.state.response_cache = ResponseCache(
         get_settings().model_copy(update={"cache_enabled": False})
     )
+    application.state.rate_limiter = RateLimiter(
+        get_settings().model_copy(update={"rate_limit_enabled": False})
+    )
     return application
 
 
@@ -34,6 +39,24 @@ def client(app: FastAPI) -> Iterator[TestClient]:
     """Create a client without allowing server exceptions to escape."""
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
+
+
+@pytest.fixture(scope="session")
+def redis_client() -> Iterator[Redis]:
+    """Use real Redis without clearing any shared keys."""
+    url = os.environ.get("TEST_REDIS_URL")
+    if not url:
+        pytest.fail(
+            "Set TEST_REDIS_URL to the isolated Redis test service; see README.md"
+        )
+    client = Redis.from_url(
+        url, decode_responses=True, socket_timeout=1, socket_connect_timeout=1
+    )
+    assert client.ping()
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 @pytest.fixture(scope="session")

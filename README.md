@@ -13,6 +13,7 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - Database-backed workspace activity logs for owners and admins.
 - PostgreSQL-backed filtering, search, sorting, and pagination.
 - Optional Redis caching for project and task lists, with current authorization checks.
+- Redis-backed IP rate limits for login, registration, and refresh.
 
 ## Tech stack
 
@@ -139,7 +140,7 @@ If `.env` already exists, keep your existing configuration instead of copying th
 
 ```powershell
 alembic upgrade head
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers
 ```
 
 If PowerShell blocks activation, use executables directly from `.venv\Scripts\`.
@@ -160,6 +161,11 @@ See [`.env.example`](.env.example) for the full list of local settings.
 | `REDIS_URL` | Redis connection URL; local Python defaults to `redis://127.0.0.1:6379/0`, Compose to `redis://redis:6379/0`. |
 | `CACHE_ENABLED` | Enable project/task list caching; defaults to `true`. |
 | `CACHE_TTL_SECONDS` | Cached page lifetime; positive integer, defaults to 60 seconds. |
+| `RATE_LIMIT_ENABLED` | Auth rate limits; defaults to `true`, independent of caching. |
+| `RATE_LIMIT_WINDOW_SECONDS` | Fixed-window duration; positive integer, defaults to 60 seconds. |
+| `RATE_LIMIT_LOGIN_REQUESTS` | Login requests per IP/window; positive integer, defaults to 10. |
+| `RATE_LIMIT_REGISTER_REQUESTS` | Registration requests per IP/window; positive integer, defaults to 5. |
+| `RATE_LIMIT_REFRESH_REQUESTS` | Refresh requests per IP/window; positive integer, defaults to 30. |
 | `POSTGRES_*`, `BACKEND_PORT` | Local Docker Compose database settings and exposed ports. |
 | `TEST_DATABASE_URL` | Separate PostgreSQL database ending in `_test`. |
 
@@ -259,7 +265,7 @@ $env:TEST_REDIS_URL = "redis://127.0.0.1:6380/0"
 .\.venv\Scripts\ruff.exe format --check .
 ```
 
-The suite covers authentication, refresh rotation/reuse, logout, password-change races, authorization, CRUD, filtering, caching, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Cache tests require real Redis and use a unique namespace per test; cleanup scans and unlinks only that namespace. Other tests disable caching. Never point the PostgreSQL test URL at a development or production database.
+The suite covers authentication, refresh rotation/reuse, logout, password-change races, authorization, CRUD, filtering, caching, rate limits, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Cache and rate-limit tests require real Redis and use a unique namespace per test; cleanup scans and unlinks only that namespace. Unrelated tests disable caching and rate limiting. Never point the PostgreSQL test URL at a development or production database.
 
 Re-run the commands above to measure current test results and coverage.
 
@@ -271,7 +277,7 @@ Remove-Item Env:TEST_REDIS_URL
 docker compose --profile integration-test rm -sf test-db test-redis
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs linting, formatting checks, PostgreSQL integration tests with coverage, and an Alembic metadata check., and an Alembic metadata check.
+[GitHub Actions](.github/workflows/ci.yml) runs linting, formatting checks, PostgreSQL and Redis integration tests with coverage, and an Alembic metadata check.
 
 ### Database migrations
 
@@ -318,7 +324,8 @@ Redis failures produce safe warnings and PostgreSQL fallback, including on write
 corrupt entries are ignored and replaced. Redis ports bind only to loopback for
 local development. Keep `REDIS_URL` unset for default Compose networking; an
 explicit Compose URL must use a hostname reachable from the backend container.
-`CACHE_ENABLED=false` bypasses Redis. Debug logs report list cache HIT/MISS.
+`CACHE_ENABLED=false` bypasses response caching; rate limiting remains independent.
+Debug logs report list cache HIT/MISS.
 
 This is bounded-staleness caching, not a distributed transaction: there is a gap
 between PostgreSQL commit and Redis invalidation. During temporary Redis outages,
@@ -328,6 +335,63 @@ application cache component also rely on TTL. Current authorization
 checks still apply; requests already in flight follow their database access
 snapshot. There is no migration, durable invalidation queue, or cache stampede lock.
 
+## Authentication rate limiting
+
+| POST endpoint | Default requests per client IP per 60 seconds |
+| --- | --- |
+| `/api/v1/auth/login` | 10 |
+| `/api/v1/auth/register` | 5 |
+| `/api/v1/auth/refresh` | 30 |
+
+`RATE_LIMIT_ENABLED` controls these limits independently of `CACHE_ENABLED`.
+The positive window and endpoint limits are configurable as listed above.
+Successful and unsuccessful attempts reaching the dependency count, including
+JSON field-validation failures. Malformed JSON rejected before dependency
+execution does not count. Checks run before hashing, credential verification,
+token rotation, or registration writes. Logout, health/readiness, Swagger, and
+business endpoints are unaffected.
+
+A Redis Lua script atomically increments a fixed-window counter, sets expiration
+on the first request, and returns its remaining TTL. The first request starts
+the window; subsequent requests, including blocked ones, do not extend it.
+`projectflow:rate-limit:v1` keys contain only an endpoint and a SHA-256 digest of
+the ASGI client address, without credentials, email addresses, or request bodies.
+Workers sharing Redis share the limits. HTTP 429 uses the standard envelope:
+
+```json
+{
+  "error": {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "message": "Too many requests; try again later",
+    "details": []
+  }
+}
+```
+
+`Retry-After` gives the remaining window rounded up to whole seconds (at least
+1); wait that long before retrying. These responses use `Cache-Control: no-store`
+and are documented in OpenAPI.
+
+The dependency reads `request.client.host`, ignoring raw `X-Forwarded-For`,
+`X-Real-IP`, and `Forwarded` headers. Docker and the local startup example disable
+Uvicorn proxy headers. Behind a trusted reverse proxy, explicitly replace
+`--no-proxy-headers` with `--proxy-headers --forwarded-allow-ips <trusted-IP-list>`
+and restrict direct backend access to those proxies. Do not use wildcard trust
+for a publicly reachable backend. Without this setup, users share the proxy IP.
+
+The limiter owns a separate synchronous pool using the shared 0.2-second
+connect/socket timeouts, 20-connection bound, zero retries, and lifespan cleanup.
+Redis failures log a generic warning and **fail open**: PostgreSQL authentication
+and authorization continue, but limiting is temporarily unavailable. Recovery
+resumes counters; outage attempts cannot be counted retroactively. Local Redis
+restarts reset counters because persistence is disabled. Production deployments
+may require a stricter failure policy.
+
+IP limits provide basic abuse protection, not a complete defense against
+distributed brute force. NATs can group legitimate users; changing IPs can bypass
+counters. Fixed windows allow bursts approaching twice the limit around a window
+boundary; this is not a sliding-window algorithm.
+
 ## Security and limitations
 
 - Passwords are hashed with Argon2id; plaintext passwords are not stored.
@@ -336,7 +400,7 @@ snapshot. There is no migration, durable invalidation queue, or cache stampede l
 - Database constraints prevent duplicate records and invalid relationships. Validation errors omit submitted input; unexpected errors use a generic response.
 - Non-development environments require an explicit JWT secret and disabled debug mode. Local database ports bind to loopback.
 
-This is a technical assessment, not a production-ready hosted service. Email verification, invitation delivery, account recovery, rate limiting, MFA, and individual access JWT revocation are not implemented. Statuses accept any supported value without a transition state machine. Substring search does not use a trigram index.
+This is a technical assessment, not a production-ready hosted service. Email verification, invitation delivery, account recovery, MFA, and individual access JWT revocation are not implemented. Statuses accept any supported value without a transition state machine. Substring search does not use a trigram index.
 
 ## Task Status History
 

@@ -20,6 +20,7 @@ _STATUS_ERRORS: dict[int, tuple[str, str]] = {
     404: ("NOT_FOUND", "The requested resource was not found"),
     409: ("CONFLICT", "The request conflicts with the current resource state"),
     422: ("VALIDATION_ERROR", "Request validation failed"),
+    429: ("RATE_LIMIT_EXCEEDED", "Too many requests; try again later"),
     500: ("INTERNAL_SERVER_ERROR", "An unexpected error occurred"),
     503: ("SERVICE_UNAVAILABLE", "The service is temporarily unavailable"),
 }

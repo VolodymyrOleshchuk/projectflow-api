@@ -39,6 +39,18 @@ _ERROR_DOCUMENTATION: dict[int | str, dict[str, Any]] = {
         "model": ErrorResponse,
         "description": "An unexpected server error occurred.",
     },
+    429: {
+        "model": ErrorResponse,
+        "description": (
+            "The endpoint's client IP request limit was exceeded (RATE_LIMIT_EXCEEDED)."
+        ),
+        "headers": {
+            "Retry-After": {
+                "description": "Seconds until the current rate-limit window expires.",
+                "schema": {"type": "integer", "minimum": 1},
+            }
+        },
+    },
 }
 
 

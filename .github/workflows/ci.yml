@@ -50,7 +50,7 @@ jobs:
         run: python -m ruff check .
       - name: Check Ruff formatting
         run: python -m ruff format --check .
-      - name: Run PostgreSQL and Redis tests with coverage
+      - name: Run PostgreSQL, Redis cache, and rate-limit tests with coverage
         run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml
       - name: Check Alembic metadata
         env:

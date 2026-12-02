@@ -42,23 +42,6 @@ from tests.test_tasks import (
 )
 
 
-@pytest.fixture(scope="session")
-def redis_client() -> Iterator[Redis]:
-    url = os.environ.get("TEST_REDIS_URL")
-    if not url:
-        pytest.fail(
-            "Set TEST_REDIS_URL to the isolated Redis test service; see README.md"
-        )
-    client = Redis.from_url(
-        url, decode_responses=True, socket_timeout=1, socket_connect_timeout=1
-    )
-    assert client.ping()
-    try:
-        yield client
-    finally:
-        client.close()
-
-
 @pytest.fixture
 def cache(app: FastAPI, redis_client: Redis) -> Iterator[ResponseCache]:
     settings = get_settings().model_copy(
