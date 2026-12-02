@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_for_session
 from app.models.activity_log import ActivityLog
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
@@ -111,4 +112,5 @@ class WorkspaceService:
             self.session.delete(workspace)
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Workspace deleted successfully")

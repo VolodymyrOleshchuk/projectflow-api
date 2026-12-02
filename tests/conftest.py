@@ -13,6 +13,7 @@ from sqlalchemy.engine import URL, Connection, Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
+from app.core.cache import ResponseCache
 from app.core.config import get_settings
 from app.dependencies.database import get_db
 from app.main import create_app
@@ -21,7 +22,11 @@ from app.main import create_app
 @pytest.fixture
 def app() -> FastAPI:
     """Create an isolated application instance for a test."""
-    return create_app()
+    application = create_app()
+    application.state.response_cache = ResponseCache(
+        get_settings().model_copy(update={"cache_enabled": False})
+    )
+    return application
 
 
 @pytest.fixture
@@ -113,6 +118,7 @@ def auth_client(app: FastAPI, test_connection: Connection) -> Iterator[TestClien
             join_transaction_mode="create_savepoint",
         )
         with test_session_factory() as session:
+            session.info["response_cache"] = app.state.response_cache
             yield session
 
     app.dependency_overrides[get_db] = override_get_db

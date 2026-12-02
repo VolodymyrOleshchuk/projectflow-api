@@ -12,6 +12,7 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - Task comments with author-only editing and deletion.
 - Database-backed workspace activity logs for owners and admins.
 - PostgreSQL-backed filtering, search, sorting, and pagination.
+- Optional Redis caching for project and task lists, with current authorization checks.
 
 ## Tech stack
 
@@ -25,7 +26,7 @@ From the repository root, with Docker and Docker Compose installed:
 docker compose up --build -d
 ```
 
-Compose starts PostgreSQL, waits for its health check, applies Alembic migrations, and starts the API. No `.env` file is required for the default local setup.
+Compose starts PostgreSQL and Redis, waits for PostgreSQL readiness, applies Alembic migrations, and starts the API. Redis is optional for API readiness. No `.env` file is required for the default local setup.
 
 | Resource | URL |
 | --- | --- |
@@ -156,6 +157,9 @@ See [`.env.example`](.env.example) for the full list of local settings.
 | `JWT_ISSUER`, `JWT_AUDIENCE` | Expected JWT issuer and audience. |
 | `ACCESS_TOKEN_LIFETIME_MINUTES` | Access token lifetime; defaults to 30. |
 | `REFRESH_TOKEN_LIFETIME_DAYS` | Absolute refresh family lifetime; defaults to 7 days. |
+| `REDIS_URL` | Redis connection URL; local Python defaults to `redis://127.0.0.1:6379/0`, Compose to `redis://redis:6379/0`. |
+| `CACHE_ENABLED` | Enable project/task list caching; defaults to `true`. |
+| `CACHE_TTL_SECONDS` | Cached page lifetime; positive integer, defaults to 60 seconds. |
 | `POSTGRES_*`, `BACKEND_PORT` | Local Docker Compose database settings and exposed ports. |
 | `TEST_DATABASE_URL` | Separate PostgreSQL database ending in `_test`. |
 
@@ -185,7 +189,7 @@ tests/             Automated tests
 docs/              Architecture notes
 ```
 
-Request flow: API route -> service -> repository -> PostgreSQL. Each request has a database session; services manage write transactions explicitly. Alembic manages all schema changes.
+Request flow: API route -> service -> repository -> PostgreSQL. Authorized project/task lists may return a serialized Redis page. Each request has a database session; services manage write transactions explicitly. Alembic manages all schema changes.
 
 Users belong to workspaces through workspace memberships. Workspaces own projects, projects contain tasks, and tasks contain comments. Project memberships grant project access to regular members. Foreign keys and unique constraints enforce data integrity and prevent cross-workspace project assignments. Parent deletion cascades to dependent records, not user accounts.
 
@@ -244,17 +248,18 @@ GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?priority=high&
 
 ## Testing and code quality
 
-Install the development dependencies using the local setup instructions above. Start the isolated PostgreSQL test service and run tests from PowerShell:
+Install the development dependencies using the local setup instructions above. Start the isolated PostgreSQL and Redis test services and run tests from PowerShell:
 
 ```powershell
-docker compose --profile integration-test up -d test-db
+docker compose --profile integration-test up -d --wait test-db test-redis
 $env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only@127.0.0.1:5433/projectflow_test"
+$env:TEST_REDIS_URL = "redis://127.0.0.1:6380/0"
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .
 ```
 
-The suite covers authentication, refresh rotation/reuse, logout, password-change races, authorization, CRUD, filtering, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Never point the test URL at a development or production database.
+The suite covers authentication, refresh rotation/reuse, logout, password-change races, authorization, CRUD, filtering, caching, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Cache tests require real Redis and use a unique namespace per test; cleanup scans and unlinks only that namespace. Other tests disable caching. Never point the PostgreSQL test URL at a development or production database.
 
 Re-run the commands above to measure current test results and coverage.
 
@@ -262,10 +267,11 @@ Clean up only the test service after testing:
 
 ```powershell
 Remove-Item Env:TEST_DATABASE_URL
-docker compose --profile integration-test rm -sf test-db
+Remove-Item Env:TEST_REDIS_URL
+docker compose --profile integration-test rm -sf test-db test-redis
 ```
 
-[GitHub Actions](.github/workflows/ci.yml) runs linting, formatting checks, PostgreSQL integration tests with coverage, and an Alembic metadata check.
+[GitHub Actions](.github/workflows/ci.yml) runs linting, formatting checks, PostgreSQL integration tests with coverage, and an Alembic metadata check., and an Alembic metadata check.
 
 ### Database migrations
 
@@ -276,6 +282,51 @@ alembic check
 ```
 
 For schema changes, generate and review a new Alembic revision before applying it. Docker startup applies migrations automatically.
+
+## Redis list caching
+
+Only these GET endpoints cache successful serialized pages, including `items`,
+`total`, `limit`, and `offset`:
+
+- `/api/v1/workspaces/{workspace_id}/projects`
+- `/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks`
+
+Services use cache aside: authenticate and authorize in PostgreSQL, look up Redis,
+and query/cache the list on a miss. A hit skips the list count and data queries;
+authentication and access queries still run. Passwords, JWTs, refresh tokens,
+authentication responses, authorization decisions, and comments are never cached.
+
+Keys use the `projectflow:cache:v1` namespace, workspace generation, resource,
+project ID where applicable, user ID, and a deterministic SHA-256 digest of all
+filters, search, sorting, pagination, and project visibility scope. A member's
+current project assignments and role are read on every project-list request;
+task lists recheck current project access. Cache keys therefore cannot restore
+removed membership or elevated roles, even when an invalidation is missed.
+Cached pages are validated against their schema, workspace/project, and scope.
+
+After successful commits, project/task writes, workspace/project membership
+changes, and workspace deletion replace only that workspace's random generation.
+All filter/page variants become unreachable; old pages expire after 60 seconds
+by default. Generation markers expire after twice the page TTL and are recreated
+with a fresh random value. A fill captures its generation before the database
+query, so a late fill cannot populate the new generation.
+There are no global flushes or blocking key enumeration in application code.
+
+The synchronous redis-py pool starts/closes with the application, limits itself
+to 20 connections, and uses 0.2-second connect/socket timeouts without retries.
+Redis failures produce safe warnings and PostgreSQL fallback, including on writes;
+corrupt entries are ignored and replaced. Redis ports bind only to loopback for
+local development. Keep `REDIS_URL` unset for default Compose networking; an
+explicit Compose URL must use a hostname reachable from the backend container.
+`CACHE_ENABLED=false` bypasses Redis. Debug logs report list cache HIT/MISS.
+
+This is bounded-staleness caching, not a distributed transaction: there is a gap
+between PostgreSQL commit and Redis invalidation. During temporary Redis outages,
+invalidation may be missed and an existing or late-filled page can remain stale
+until its TTL expires. Direct SQL and standalone service writes without the
+application cache component also rely on TTL. Current authorization
+checks still apply; requests already in flight follow their database access
+snapshot. There is no migration, durable invalidation queue, or cache stampede lock.
 
 ## Security and limitations
 

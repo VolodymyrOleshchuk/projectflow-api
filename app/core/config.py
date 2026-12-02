@@ -4,7 +4,7 @@ import secrets
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     jwt_audience: str = "projectflow-client"
     access_token_lifetime_minutes: int = 30
     refresh_token_lifetime_days: int = 7
+    redis_url: str = Field(default="redis://127.0.0.1:6379/0", repr=False)
+    cache_enabled: bool = True
+    cache_ttl_seconds: int = Field(default=60, ge=1)
 
     @model_validator(mode="after")
     def validate_jwt_configuration(self) -> "Settings":

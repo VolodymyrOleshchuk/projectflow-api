@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_for_session
 from app.core.exceptions import ApplicationError
 from app.models.activity_log import ActivityLog
 from app.models.project_member import ProjectMember
@@ -121,6 +122,7 @@ class ProjectMembershipService:
                     )
                 )
 
+            cache_for_session(self.session).invalidate_workspace(workspace_id)
             logger.info("Project member added successfully")
             return assignment, target_user
         except IntegrityError as error:
@@ -171,4 +173,5 @@ class ProjectMembershipService:
                     )
                 )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Project member removed successfully")

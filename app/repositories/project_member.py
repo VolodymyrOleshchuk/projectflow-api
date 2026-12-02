@@ -39,6 +39,19 @@ class ProjectMemberRepository:
         self.session.flush()
         return assignment
 
+    def project_ids_for_user(self, workspace_id: UUID, user_id: UUID) -> list[UUID]:
+        """Read the current visibility scope; this authorization data is not cached."""
+        return list(
+            self.session.scalars(
+                select(ProjectMember.project_id)
+                .where(
+                    ProjectMember.workspace_id == workspace_id,
+                    ProjectMember.user_id == user_id,
+                )
+                .order_by(ProjectMember.project_id)
+            )
+        )
+
     def list_for_project(
         self,
         workspace_id: UUID,

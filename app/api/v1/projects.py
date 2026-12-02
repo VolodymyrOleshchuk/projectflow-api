@@ -79,7 +79,7 @@ def list_projects(
     sort_order: SortOrder = "desc",
 ) -> ProjectPage:
     """List a SQL-filtered page of projects readable by this workspace member."""
-    projects, total = ProjectService(db).list_for_user(
+    return ProjectService(db).list_for_user(
         workspace_id,
         actor.user_id,
         status=status_filter,
@@ -87,12 +87,6 @@ def list_projects(
         member_id=member_id,
         sort_by=sort_by,
         sort_order=sort_order,
-        limit=limit,
-        offset=offset,
-    )
-    return ProjectPage(
-        items=[_project_response(project) for project in projects],
-        total=total,
         limit=limit,
         offset=offset,
     )

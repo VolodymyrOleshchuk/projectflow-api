@@ -17,7 +17,9 @@ and modules grouped by responsibility.
    [`get_current_active_user()`](../app/dependencies/auth.py#L18) to validate a
    bearer token and load the current active account.
 5. Services enforce business rules and transaction boundaries. Repositories
-   issue SQLAlchemy queries and return ORM records.
+   issue SQLAlchemy queries and return ORM records. Project/task list services
+   check current access before reading Redis, validate cached pages, and query
+   the repository only on a miss. These services return explicit page schemas.
 6. Routes shape explicit response schemas rather than returning ORM objects
    directly. Password hashes and token-version fields are not public fields.
 
@@ -130,6 +132,36 @@ Integration tests use a separate PostgreSQL database. Each request in a test is
 bound to a rollback-only outer transaction, with savepoints allowing application
 services to use their normal transaction blocks without persisting test data.
 SQLite is not used as a substitute.
+
+## Optional Redis cache
+
+[`ResponseCache`](../app/core/cache.py) owns one synchronous redis-py pool per
+application, with bounded connect/socket timeouts, no retries, and lifespan
+cleanup. Request sessions carry that component in `session.info`; standalone
+service calls without it bypass caching, including invalidation. Standalone
+writes should supply the component to invalidate HTTP list pages immediately;
+otherwise they rely on TTL, like direct SQL. Redis does not determine readiness.
+
+Only serialized project/task pages are cached. Keys contain workspace/project,
+user identity, and a digest of every filter, search, ordering, and pagination
+parameter. Project lists also fingerprint the current database role and member
+project assignments. Task lists always recheck project access. Authorization
+and authentication decisions remain in PostgreSQL, including for cache hits.
+
+Business services replace a workspace's random generation after their existing
+write transaction commits. Membership operations cover visibility and automatic
+task unassignments. Unrelated workspaces are unaffected. A reader captures the
+generation before loading list data and writes only that generation, so a racing
+invalidation makes its old fill unreachable. Page TTL defaults to 60 seconds;
+generation markers live twice as long and are recreated randomly after expiry.
+
+Redis exceptions and corrupt entries fall back to PostgreSQL; logs omit URLs,
+keys, credentials, and payloads. Successful commits remain successful when
+invalidation fails. The PostgreSQL-commit/Redis-invalidation gap and missed
+invalidations during an outage can temporarily serve stale pages until TTL
+expiry. Direct SQL changes bypass invalidation. This is an optional optimization,
+without a distributed transaction or durable retry mechanism. Redis tests use
+real Redis with unique namespaces and remove only their own keys.
 
 ## Engineering trade-offs
 

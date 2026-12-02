@@ -100,7 +100,7 @@ def list_tasks(
     sort_order: SortOrder = "desc",
 ) -> TaskPage:
     """Return a stable database-paginated page for an accessible project."""
-    tasks, total = TaskService(db).list_for_user(
+    return TaskService(db).list_for_user(
         workspace_id,
         project_id,
         actor.user_id,
@@ -110,12 +110,6 @@ def list_tasks(
         assigned_to=assigned_to,
         sort_by=sort_by,
         sort_order=sort_order,
-        limit=limit,
-        offset=offset,
-    )
-    return TaskPage(
-        items=[_task_response(task) for task in tasks],
-        total=total,
         limit=limit,
         offset=offset,
     )

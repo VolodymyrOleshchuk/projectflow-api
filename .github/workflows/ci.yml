@@ -9,6 +9,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 2s
+          --health-retries 10
       postgres:
         image: postgres:16
         env:
@@ -25,6 +34,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://projectflow:projectflow_ci_only@127.0.0.1:5432/projectflow
       TEST_DATABASE_URL: postgresql+psycopg://projectflow:projectflow_ci_only@127.0.0.1:5432/projectflow_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,7 +50,7 @@ jobs:
         run: python -m ruff check .
       - name: Check Ruff formatting
         run: python -m ruff format --check .
-      - name: Run PostgreSQL tests with coverage
+      - name: Run PostgreSQL and Redis tests with coverage
         run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml
       - name: Check Alembic metadata
         env:

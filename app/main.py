@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from app.api.v1.router import api_router
+from app.core.cache import ResponseCache
 from app.core.config import get_settings
 from app.core.exceptions import (
     ApplicationError,
@@ -30,11 +32,13 @@ def create_app() -> FastAPI:
     configure_logging(settings.log_level)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         logger.info("Starting %s", settings.app_name)
+        await run_in_threadpool(application.state.response_cache.start)
         try:
             yield
         finally:
+            await run_in_threadpool(application.state.response_cache.close)
             logger.info("Shutting down %s", settings.app_name)
 
     app = FastAPI(
@@ -47,6 +51,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(api_router, prefix="/api/v1")
+    app.state.response_cache = ResponseCache(settings)
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(

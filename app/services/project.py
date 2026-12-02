@@ -5,14 +5,19 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_for_session
 from app.core.exceptions import ApplicationError
 from app.models.activity_log import ActivityLog
 from app.models.project import Project
 from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.project import ProjectRepository
+from app.repositories.project_member import ProjectMemberRepository
+from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.common import SortOrder
 from app.schemas.project import (
     ProjectCreate,
+    ProjectPage,
+    ProjectResponse,
     ProjectSortBy,
     ProjectStatus,
     ProjectUpdate,
@@ -22,6 +27,7 @@ from app.services.project_access import project_not_found, require_project_acces
 from app.services.workspace_access import (
     lock_workspace_and_actor,
     require_roles,
+    workspace_not_found,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,6 +83,7 @@ class ProjectService:
                     resource_id=project.id,
                 )
             )
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Project created successfully")
         return project
 
@@ -92,10 +99,55 @@ class ProjectService:
         member_id: UUID | None = None,
         sort_by: ProjectSortBy = "created_at",
         sort_order: SortOrder = "desc",
-    ) -> tuple[list[Project], int]:
+    ) -> ProjectPage:
         """Return a paginated, SQL-filtered view of projects the user may read."""
         with self.session.begin():
-            return self.projects.list_accessible(
+            membership = WorkspaceMemberRepository(self.session).get(
+                workspace_id, actor_id
+            )
+            if membership is None:
+                raise workspace_not_found()
+            require_roles(membership, ("owner", "admin", "member"))
+            visible_ids = (
+                ProjectMemberRepository(self.session).project_ids_for_user(
+                    workspace_id, actor_id
+                )
+                if membership.role == "member"
+                else None
+            )
+            cache = cache_for_session(self.session)
+            key = cache.key(
+                workspace_id,
+                "projects",
+                actor_id,
+                {
+                    "role": membership.role,
+                    "visible_ids": visible_ids,
+                    "status": status,
+                    "search": search,
+                    "member_id": member_id,
+                    "sort_by": sort_by,
+                    "sort_order": sort_order,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            )
+            cached = cache.get(key, ProjectPage)
+            if cached is not None:
+                if (
+                    cached.limit == limit
+                    and cached.offset == offset
+                    and cached.total >= 0
+                    and len(cached.items) <= limit
+                    and all(
+                        item.workspace_id == workspace_id
+                        and (visible_ids is None or item.id in visible_ids)
+                        for item in cached.items
+                    )
+                ):
+                    return cached
+                cache.discard(key)
+            projects, total = self.projects.list_accessible(
                 workspace_id,
                 actor_id,
                 status=status,
@@ -106,6 +158,14 @@ class ProjectService:
                 sort_by=sort_by,
                 sort_order=sort_order,
             )
+            page = ProjectPage(
+                items=[ProjectResponse.model_validate(project) for project in projects],
+                total=total,
+                limit=limit,
+                offset=offset,
+            )
+        cache.put(key, page)
+        return page
 
     def get_for_user(
         self,
@@ -168,6 +228,7 @@ class ProjectService:
                 )
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Project updated successfully")
         return project
 
@@ -202,6 +263,7 @@ class ProjectService:
                 )
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Project status changed to %s", status)
         return project
 
@@ -234,4 +296,5 @@ class ProjectService:
                 )
             )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Project deleted successfully")

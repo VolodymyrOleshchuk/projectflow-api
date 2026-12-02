@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_for_session
 from app.core.exceptions import ApplicationError
 from app.models.activity_log import ActivityLog
 from app.models.task import Task
@@ -20,7 +21,9 @@ from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.common import SortOrder
 from app.schemas.task import (
     TaskCreate,
+    TaskPage,
     TaskPriority,
+    TaskResponse,
     TaskSortBy,
     TaskStatus,
     TaskUpdate,
@@ -115,6 +118,7 @@ class TaskService:
                 )
             )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task created successfully")
         return task
 
@@ -132,7 +136,7 @@ class TaskService:
         assigned_to: UUID | None = None,
         sort_by: TaskSortBy = "created_at",
         sort_order: SortOrder = "desc",
-    ) -> tuple[list[Task], int]:
+    ) -> TaskPage:
         """List tasks only after database-backed access to their project."""
         with self.session.begin():
             require_project_access(
@@ -141,7 +145,39 @@ class TaskService:
                 project_id,
                 actor_id,
             )
-            return self.tasks.list_for_project(
+            cache = cache_for_session(self.session)
+            key = cache.key(
+                workspace_id,
+                "tasks",
+                actor_id,
+                {
+                    "status": status,
+                    "priority": priority,
+                    "search": search,
+                    "assigned_to": assigned_to,
+                    "sort_by": sort_by,
+                    "sort_order": sort_order,
+                    "limit": limit,
+                    "offset": offset,
+                },
+                project_id=project_id,
+            )
+            cached = cache.get(key, TaskPage)
+            if cached is not None:
+                if (
+                    cached.limit == limit
+                    and cached.offset == offset
+                    and cached.total >= 0
+                    and len(cached.items) <= limit
+                    and all(
+                        item.workspace_id == workspace_id
+                        and item.project_id == project_id
+                        for item in cached.items
+                    )
+                ):
+                    return cached
+                cache.discard(key)
+            tasks, total = self.tasks.list_for_project(
                 workspace_id,
                 project_id,
                 limit=limit,
@@ -153,6 +189,14 @@ class TaskService:
                 sort_by=sort_by,
                 sort_order=sort_order,
             )
+            page = TaskPage(
+                items=[TaskResponse.model_validate(task) for task in tasks],
+                total=total,
+                limit=limit,
+                offset=offset,
+            )
+        cache.put(key, page)
+        return page
 
     def get_for_user(
         self,
@@ -203,6 +247,7 @@ class TaskService:
                 )
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task updated successfully")
         return task
 
@@ -243,6 +288,7 @@ class TaskService:
                 )
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task assignment changed successfully")
         return task
 
@@ -298,6 +344,7 @@ class TaskService:
                 )
 
         if old_status != status:
+            cache_for_session(self.session).invalidate_workspace(workspace_id)
             logger.info("Task status changed to %s", status)
 
         return task
@@ -333,6 +380,7 @@ class TaskService:
                 )
             self.session.flush()
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task priority changed to %s", priority)
         return task
 
@@ -365,6 +413,7 @@ class TaskService:
                 )
             )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task deleted successfully")
 
     def list_status_history(

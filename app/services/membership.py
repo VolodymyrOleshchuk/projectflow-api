@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_for_session
 from app.core.exceptions import ApplicationError
 from app.models.activity_log import ActivityLog
 from app.models.user import User
@@ -117,6 +118,7 @@ class MembershipService:
                     )
                 )
 
+            cache_for_session(self.session).invalidate_workspace(workspace_id)
             logger.info("Workspace member added successfully")
             return membership, target_user
         except IntegrityError as exc:
@@ -173,6 +175,7 @@ class MembershipService:
                     )
                 )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Workspace member role changed successfully")
         return target_membership, target_user
 
@@ -218,6 +221,7 @@ class MembershipService:
                 )
             )
 
+        cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Workspace member removed successfully")
 
     def _record_unassignments(
