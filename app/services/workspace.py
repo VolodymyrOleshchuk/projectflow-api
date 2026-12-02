@@ -5,8 +5,10 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.models.activity_log import ActivityLog
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.workspace import WorkspaceRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.workspace import WorkspaceCreate, WorkspaceUpdate
@@ -26,6 +28,7 @@ class WorkspaceService:
         self.session = session
         self.workspaces = WorkspaceRepository(session)
         self.members = WorkspaceMemberRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def create(self, creator_id: UUID, request: WorkspaceCreate) -> Workspace:
         """Create a workspace and its owner membership atomically."""
@@ -81,6 +84,16 @@ class WorkspaceService:
             require_roles(actor_membership, ("owner",))
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(workspace, field, value)
+            if self.session.is_modified(workspace, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="workspace.updated",
+                        resource_type="workspace",
+                        resource_id=workspace_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Workspace updated successfully")

@@ -100,7 +100,7 @@ class TaskRepository:
         self,
         workspace_id: UUID,
         user_id: UUID,
-    ) -> None:
+    ) -> list[UUID]:
         """Clear assignments in one workspace when membership is removed."""
         statement = (
             update(Task)
@@ -109,16 +109,17 @@ class TaskRepository:
                 Task.assigned_to == user_id,
             )
             .values(assigned_to=None, updated_at=func.now())
+            .returning(Task.id)
             .execution_options(synchronize_session=False)
         )
-        self.session.execute(statement)
+        return list(self.session.scalars(statement))
 
     def unassign_user_from_project(
         self,
         workspace_id: UUID,
         project_id: UUID,
         user_id: UUID,
-    ) -> None:
+    ) -> list[UUID]:
         """Clear assignments in one project when its membership is removed."""
         statement = (
             update(Task)
@@ -128,15 +129,16 @@ class TaskRepository:
                 Task.assigned_to == user_id,
             )
             .values(assigned_to=None, updated_at=func.now())
+            .returning(Task.id)
             .execution_options(synchronize_session=False)
         )
-        self.session.execute(statement)
+        return list(self.session.scalars(statement))
 
     def unassign_user_without_project_access(
         self,
         workspace_id: UUID,
         user_id: UUID,
-    ) -> None:
+    ) -> list[UUID]:
         """Clear assignments lacking explicit access after a role demotion."""
         project_access = exists().where(
             ProjectMember.workspace_id == Task.workspace_id,
@@ -151,6 +153,7 @@ class TaskRepository:
                 ~project_access,
             )
             .values(assigned_to=None, updated_at=func.now())
+            .returning(Task.id)
             .execution_options(synchronize_session=False)
         )
-        self.session.execute(statement)
+        return list(self.session.scalars(statement))

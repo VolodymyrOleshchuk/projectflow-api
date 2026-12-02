@@ -6,7 +6,9 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
+from app.models.activity_log import ActivityLog
 from app.models.project import Project
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.project import ProjectRepository
 from app.schemas.common import SortOrder
 from app.schemas.project import (
@@ -39,6 +41,7 @@ class ProjectService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.projects = ProjectRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def create(
         self,
@@ -63,6 +66,15 @@ class ProjectService:
                     status=request.status,
                     start_date=request.start_date,
                     deadline=request.deadline,
+                )
+            )
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="project.created",
+                    resource_type="project",
+                    resource_id=project.id,
                 )
             )
         logger.info("Project created successfully")
@@ -144,6 +156,16 @@ class ProjectService:
 
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(project, field, value)
+            if self.session.is_modified(project, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="project.updated",
+                        resource_type="project",
+                        resource_id=project_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Project updated successfully")
@@ -168,6 +190,16 @@ class ProjectService:
             if project is None:
                 raise project_not_found()
             project.status = status
+            if self.session.is_modified(project, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="project.updated",
+                        resource_type="project",
+                        resource_id=project_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Project status changed to %s", status)
@@ -192,5 +224,14 @@ class ProjectService:
                 raise project_not_found()
             self.session.delete(project)
             self.session.flush()
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="project.deleted",
+                    resource_type="project",
+                    resource_id=project_id,
+                )
+            )
 
         logger.info("Project deleted successfully")

@@ -7,8 +7,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
+from app.models.activity_log import ActivityLog
 from app.models.user import User
 from app.models.workspace_member import WorkspaceMember
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.task import TaskRepository
 from app.repositories.user import UserRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
@@ -55,6 +57,7 @@ class MembershipService:
         self.members = WorkspaceMemberRepository(session)
         self.tasks = TaskRepository(session)
         self.users = UserRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def list_members(
         self,
@@ -104,6 +107,15 @@ class MembershipService:
                         role=request.role,
                     )
                 )
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="workspace_member.added",
+                        resource_type="workspace_member",
+                        resource_id=target_user.id,
+                    )
+                )
 
             logger.info("Workspace member added successfully")
             return membership, target_user
@@ -138,16 +150,28 @@ class MembershipService:
                 raise workspace_forbidden()
 
             was_manager = target_membership.role in ("owner", "admin")
+            role_changed = target_membership.role != role
             target_membership.role = role
             self.session.flush()
             if was_manager and role == "member":
-                self.tasks.unassign_user_without_project_access(
+                unassigned_task_ids = self.tasks.unassign_user_without_project_access(
                     workspace_id,
                     target_user_id,
                 )
+                self._record_unassignments(workspace_id, actor_id, unassigned_task_ids)
             target_user = self.users.get_by_id(target_user_id)
             if target_user is None:
                 raise workspace_member_not_found()
+            if role_changed:
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="workspace_member.role_changed",
+                        resource_type="workspace_member",
+                        resource_id=target_user_id,
+                    )
+                )
 
         logger.info("Workspace member role changed successfully")
         return target_membership, target_user
@@ -178,11 +202,41 @@ class MembershipService:
             if actor_membership.role == "admin" and target_membership.role != "member":
                 raise workspace_forbidden()
 
-            self.tasks.unassign_user_from_workspace(workspace_id, target_user_id)
+            unassigned_task_ids = self.tasks.unassign_user_from_workspace(
+                workspace_id, target_user_id
+            )
+            self._record_unassignments(workspace_id, actor_id, unassigned_task_ids)
             self.session.delete(target_membership)
             self.session.flush()
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="workspace_member.removed",
+                    resource_type="workspace_member",
+                    resource_id=target_user_id,
+                )
+            )
 
         logger.info("Workspace member removed successfully")
+
+    def _record_unassignments(
+        self,
+        workspace_id: UUID,
+        actor_id: UUID,
+        task_ids: list[UUID],
+    ) -> None:
+        """Attribute automatic unassignments to the membership operation's actor."""
+        for task_id in task_ids:
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="task.assignment_changed",
+                    resource_type="task",
+                    resource_id=task_id,
+                )
+            )
 
     @staticmethod
     def _authorize_add(actor_role: str, requested_role: str) -> None:

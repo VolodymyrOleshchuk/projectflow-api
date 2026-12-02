@@ -6,8 +6,10 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
+from app.models.activity_log import ActivityLog
 from app.models.comment import Comment
 from app.models.user import User
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.comment import CommentRepository
 from app.services.task_access import require_task_access
 from app.services.workspace_access import lock_workspace_and_actor
@@ -39,6 +41,7 @@ class CommentService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.comments = CommentRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def create(
         self,
@@ -69,6 +72,16 @@ class CommentService:
             result = self.comments.get_for_task(task_id, comment.id)
             if result is None:
                 raise comment_not_found()
+
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="comment.created",
+                    resource_type="comment",
+                    resource_id=comment.id,
+                )
+            )
 
         logger.info("Comment created successfully")
         return result
@@ -129,6 +142,16 @@ class CommentService:
             if comment.author_id != actor_id:
                 raise comment_forbidden()
             comment.content = content
+            if self.session.is_modified(comment, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="comment.updated",
+                        resource_type="comment",
+                        resource_id=comment_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Comment updated successfully")
@@ -165,5 +188,14 @@ class CommentService:
                 raise comment_forbidden()
             self.session.delete(comment)
             self.session.flush()
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="comment.deleted",
+                    resource_type="comment",
+                    resource_id=comment_id,
+                )
+            )
 
         logger.info("Comment deleted successfully")

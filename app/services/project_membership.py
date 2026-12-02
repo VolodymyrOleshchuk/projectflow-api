@@ -7,8 +7,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
+from app.models.activity_log import ActivityLog
 from app.models.project_member import ProjectMember
 from app.models.user import User
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.project import ProjectRepository
 from app.repositories.project_member import ProjectMemberRepository
 from app.repositories.task import TaskRepository
@@ -52,6 +54,7 @@ class ProjectMembershipService:
         self.tasks = TaskRepository(session)
         self.workspace_members = WorkspaceMemberRepository(session)
         self.users = UserRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def list_members(
         self,
@@ -142,7 +145,7 @@ class ProjectMembershipService:
             require_roles(actor_membership, ("owner", "admin"))
             if self.projects.lock_by_id(workspace_id, project_id) is None:
                 raise project_not_found()
-            self.tasks.unassign_user_from_project(
+            unassigned_task_ids = self.tasks.unassign_user_from_project(
                 workspace_id,
                 project_id,
                 target_user_id,
@@ -157,5 +160,15 @@ class ProjectMembershipService:
                 raise project_not_found()
             self.session.delete(assignment)
             self.session.flush()
+            for task_id in unassigned_task_ids:
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="task.assignment_changed",
+                        resource_type="task",
+                        resource_id=task_id,
+                    )
+                )
 
         logger.info("Project member removed successfully")

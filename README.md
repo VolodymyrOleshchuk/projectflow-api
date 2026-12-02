@@ -10,6 +10,7 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - Project CRUD, statuses, dates, and project member assignments.
 - Task CRUD, assignees, priorities, statuses, and due dates.
 - Task comments with author-only editing and deletion.
+- Database-backed workspace activity logs for owners and admins.
 - PostgreSQL-backed filtering, search, sorting, and pagination.
 
 ## Tech stack
@@ -146,6 +147,7 @@ All endpoints use the `/api/v1` prefix. The complete API reference, request sche
 | User profile and password | `/users/me` |
 | Workspaces | `/workspaces` |
 | Workspace members | `/workspaces/{workspace_id}/members` |
+| Activity logs | `/workspaces/{workspace_id}/activity-logs` |
 | Projects | `/workspaces/{workspace_id}/projects` |
 | Project members | `/workspaces/{workspace_id}/projects/{project_id}/members` |
 | Tasks | `/workspaces/{workspace_id}/projects/{project_id}/tasks` |
@@ -156,6 +158,7 @@ All endpoints use the `/api/v1` prefix. The complete API reference, request sche
 | Action | Owner | Admin | Member |
 | --- | --- | --- | --- |
 | View workspace and members | Yes | Yes | Yes |
+| View workspace activity logs | Yes | Yes | No |
 | Update/delete workspace | Yes | No | No |
 | Add/remove regular members | Yes | Yes | No |
 | Add/remove admins or change non-owner roles | Yes | No | No |
@@ -199,7 +202,7 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test
 
 The suite covers authentication, authorization, CRUD, filtering, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Never point the test URL at a development or production database.
 
-Latest local test run: **90 passed**. Re-run the commands above to measure current results and coverage.
+Latest local test run: **117 passed, 96% application coverage**, including 22 Activity Logs tests. Re-run the commands above to measure current results and coverage.
 
 Clean up only the test service after testing:
 
@@ -252,3 +255,98 @@ database transaction. Repeated updates to the same status
 do not create duplicate history entries.
 
 History is deleted when its parent task is deleted.
+
+## Activity Logs
+
+Important business changes are recorded in the PostgreSQL `activity_logs` table.
+Each entry contains only `id`, `workspace_id`, `actor_id`, `action`,
+`resource_type`, `resource_id`, and a timezone-aware `created_at` timestamp.
+No passwords, JWT tokens, comment content, request bodies, or resource snapshots
+are copied into activities.
+
+```text
+GET /api/v1/workspaces/{workspace_id}/activity-logs?limit=20&offset=0
+```
+
+Only current workspace owners and admins may read this endpoint. Authentication
+is required (401); regular members receive 403, and missing workspaces or
+workspaces the caller does not belong to return 404. Membership and role are
+checked again in the service. Both the records and the total count are scoped
+to the requested workspace.
+
+The response follows the existing pagination envelope:
+
+```json
+{
+  "items": [
+    {
+      "id": "f0acfa35-b9b8-45ac-8dbb-f37c006c626b",
+      "workspace_id": "389669eb-9e69-4c65-a392-0217b1281779",
+      "actor_id": "f06f18c2-d5ed-44a6-b335-a078ac6102b9",
+      "action": "task.status_changed",
+      "resource_type": "task",
+      "resource_id": "ca4582a8-fab2-4bc8-8c7d-945f2ec7c3bf",
+      "created_at": "2026-12-02T12:00:00Z"
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+`limit` defaults to 20 and accepts 1-100; `offset` defaults to 0 and must be
+non-negative. Activities are ordered by `created_at DESC, id DESC`; the UUID
+tie breaker gives deterministic ordering for equal timestamps. A composite
+index on `(workspace_id, created_at, id)` supports scoped pagination.
+
+| Resource type | Actions |
+| --- | --- |
+| `workspace` | `workspace.updated` |
+| `workspace_member` | `workspace_member.added`, `workspace_member.removed`, `workspace_member.role_changed` |
+| `project` | `project.created`, `project.updated`, `project.deleted` |
+| `task` | `task.created`, `task.updated`, `task.assignment_changed`, `task.status_changed`, `task.deleted` |
+| `comment` | `comment.created`, `comment.updated`, `comment.deleted` |
+
+Project status changes use `project.updated`; task priority changes use
+`task.updated`. Assigning and unassigning a task use `task.assignment_changed`.
+Automatic unassignments caused by workspace removal, role demotion, or project
+access removal also record each affected task and the user who initiated the
+access change. For workspace memberships, `resource_id` identifies the target
+user; together with `workspace_id`, it identifies the membership.
+
+### Transaction and retention decisions
+
+- Existing business services append activities through the repository inside
+  their existing write transaction. Repositories flush but never commit.
+  A failure rolls back the business changes and activities together; a failed
+  activity insert also prevents the business operation from committing.
+- Updates that leave persisted values unchanged do not add activities.
+  Task status history continues to be recorded separately in the same
+  transaction when the status changes.
+- `resource_id` deliberately has no resource foreign key, so activities remain
+  readable after a project, task, comment, or membership is deleted.
+  `actor_id` references the user account, preserving attribution after workspace
+  membership removal; deleting a referenced user account is restricted.
+- `workspace_id` uses `ON DELETE CASCADE`: deleting a workspace removes its
+  activities. Creation and deletion of workspaces are outside this activity
+  catalog. Cascaded child deletions do not generate individual activities;
+  the explicitly deleted project or task has its own deletion activity.
+- Migration `0008_create_activity_logs` follows
+  `0007_create_task_status_history`. Apply it with `alembic upgrade head`;
+  Docker startup applies it automatically. Existing operations are not
+  backfilled. Downgrading to 0007 removes the activity table and its data.
+
+Activity Logs are a simple application-level history, not a tamper-proof audit
+archive. Direct SQL writes bypass recording. There is no automatic retention
+cleanup or activity filtering beyond workspace and limit/offset. Offset pages
+can shift when new activities arrive between requests.
+
+Tests cover the recorded operations, actor attribution, deletion retention,
+automatic unassignments, unchanged updates, pagination and timestamp ties,
+authentication, current roles, workspace isolation, safe response fields,
+and transaction rollback, including a rejected activity insert.
+
+Activity logs are covered by 22 integration tests.
+Database migrations, Docker startup, and API access
+have been verified.

@@ -6,9 +6,11 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
+from app.models.activity_log import ActivityLog
 from app.models.task import Task
 from app.models.task_status_history import TaskStatusHistory
 from app.models.user import User
+from app.repositories.activity_log import ActivityLogRepository
 from app.repositories.project import ProjectRepository
 from app.repositories.project_member import ProjectMemberRepository
 from app.repositories.task import TaskRepository
@@ -65,6 +67,7 @@ class TaskService:
         self.workspace_members = WorkspaceMemberRepository(session)
         self.project_members = ProjectMemberRepository(session)
         self.users = UserRepository(session)
+        self.activities = ActivityLogRepository(session)
 
     def create(
         self,
@@ -100,6 +103,15 @@ class TaskService:
                     due_date=request.due_date,
                     assigned_to=request.assigned_to,
                     created_by=actor_id,
+                )
+            )
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="task.created",
+                    resource_type="task",
+                    resource_id=task.id,
                 )
             )
 
@@ -179,6 +191,16 @@ class TaskService:
             task = self._lock_task(workspace_id, project_id, task_id)
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(task, field, value)
+            if self.session.is_modified(task, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="task.updated",
+                        resource_type="task",
+                        resource_id=task_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Task updated successfully")
@@ -209,6 +231,16 @@ class TaskService:
                     assigned_to,
                 )
             task.assigned_to = assigned_to
+            if self.session.is_modified(task, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="task.assignment_changed",
+                        resource_type="task",
+                        resource_id=task_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Task assignment changed successfully")
@@ -255,6 +287,15 @@ class TaskService:
                         changed_by=actor_id,
                     )
                 )
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="task.status_changed",
+                        resource_type="task",
+                        resource_id=task_id,
+                    )
+                )
 
         if old_status != status:
             logger.info("Task status changed to %s", status)
@@ -280,6 +321,16 @@ class TaskService:
             self._lock_project(workspace_id, project_id)
             task = self._lock_task(workspace_id, project_id, task_id)
             task.priority = priority
+            if self.session.is_modified(task, include_collections=False):
+                self.activities.add(
+                    ActivityLog(
+                        workspace_id=workspace_id,
+                        actor_id=actor_id,
+                        action="task.updated",
+                        resource_type="task",
+                        resource_id=task_id,
+                    )
+                )
             self.session.flush()
 
         logger.info("Task priority changed to %s", priority)
@@ -304,6 +355,15 @@ class TaskService:
             task = self._lock_task(workspace_id, project_id, task_id)
             self.session.delete(task)
             self.session.flush()
+            self.activities.add(
+                ActivityLog(
+                    workspace_id=workspace_id,
+                    actor_id=actor_id,
+                    action="task.deleted",
+                    resource_type="task",
+                    resource_id=task_id,
+                )
+            )
 
         logger.info("Task deleted successfully")
 

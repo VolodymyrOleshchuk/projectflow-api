@@ -1,5 +1,6 @@
 """SQLAlchemy model package."""
 
+from app.models.activity_log import ActivityLog
 from app.models.base import Base
 from app.models.comment import Comment
 from app.models.project import Project
@@ -11,6 +12,7 @@ from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
 
 __all__ = [
+    "ActivityLog",
     "Base",
     "Comment",
     "Project",
