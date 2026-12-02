@@ -4,7 +4,7 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 
 ## Features
 
-- User registration, login, profile updates, and password changes.
+- User registration, login, profile updates, password changes, rotating refresh tokens, and logout.
 - Workspace CRUD and membership management for registered users.
 - Role-based access control (Owner, Admin, Member).
 - Project CRUD, statuses, dates, and project member assignments.
@@ -69,6 +69,59 @@ docker compose down
 
 7. Use the returned workspace ID to create a project, then use the project ID to create tasks and comments. Register a second user before adding them to the workspace by email.
 
+### Refresh tokens and logout
+
+`POST /api/v1/auth/login` keeps the existing access token fields and also returns
+an opaque refresh token. Login and refresh responses have the same shape:
+
+```json
+{
+  "access_token": "<JWT access token>",
+  "refresh_token": "<opaque refresh token>",
+  "token_type": "bearer"
+}
+```
+
+Send the current refresh token to `POST /api/v1/auth/refresh`:
+
+```json
+{"refresh_token": "<current refresh token>"}
+```
+
+A successful refresh returns HTTP 200 with a replacement token pair. Replace the
+stored refresh token immediately. Invalid, expired, revoked, or reused tokens
+return HTTP 401 using the standard error envelope. These endpoints do not
+require a valid access JWT; the refresh secret authenticates its session.
+
+Each login creates an independent token family. Rotation atomically revokes the
+old token and links its replacement. Reusing a rotated token revokes its entire
+family, and that revocation is committed before returning 401. Other login
+sessions and users are unaffected. Clients must serialize refresh requests:
+concurrent use of one token yields one success and one reuse rejection, which
+also revokes the winning replacement. There is no retry grace period.
+
+`POST /api/v1/auth/logout` accepts the same request body and returns
+`{"status": "ok"}` with HTTP 200, including repeated or unknown-token requests.
+It revokes the supplied token's family, including descendants if an older
+token is supplied. Already-issued access JWTs remain valid until expiration;
+logout and reuse detection do not invalidate them. A successful password change
+revokes all of the user's refresh sessions and invalidates existing access JWTs.
+
+Refresh families expire seven days after login by default; rotation preserves
+that absolute deadline. `REFRESH_TOKEN_LIFETIME_DAYS` must be positive. The
+existing access token lifetime remains 30 minutes by default. Session operations
+lock the user before token rows to serialize rotation and password changes.
+
+Refresh secrets use `secrets.token_urlsafe(32)` (256 bits of entropy). PostgreSQL
+stores only indexed SHA-256 hashes, family IDs, replacement links, and UTC
+timestamps. Fast hashing is appropriate for these random secrets; passwords
+continue to use Argon2id. Token responses disable caching. Keep both tokens
+private, send them only over HTTPS outside local development, and avoid URLs,
+logs, or insecure client storage. Automatic cleanup of expired/revoked rows and
+individual access JWT revocation are not implemented. Retained rotation records
+allow reuse detection. Migration `0009_create_refresh_tokens` follows 0008;
+downgrading it removes refresh sessions without deleting users or business data.
+
 ## Local development (Windows PowerShell)
 
 Requires Python 3.11+ and a running PostgreSQL instance.
@@ -102,6 +155,7 @@ See [`.env.example`](.env.example) for the full list of local settings.
 | `JWT_SECRET` | Signing secret; at least 32 UTF-8 bytes outside development. |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | Expected JWT issuer and audience. |
 | `ACCESS_TOKEN_LIFETIME_MINUTES` | Access token lifetime; defaults to 30. |
+| `REFRESH_TOKEN_LIFETIME_DAYS` | Absolute refresh family lifetime; defaults to 7 days. |
 | `POSTGRES_*`, `BACKEND_PORT` | Local Docker Compose database settings and exposed ports. |
 | `TEST_DATABASE_URL` | Separate PostgreSQL database ending in `_test`. |
 
@@ -200,9 +254,9 @@ $env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test
 .\.venv\Scripts\ruff.exe format --check .
 ```
 
-The suite covers authentication, authorization, CRUD, filtering, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Never point the test URL at a development or production database.
+The suite covers authentication, refresh rotation/reuse, logout, password-change races, authorization, CRUD, filtering, validation, database integrity, and concurrent operations. Integration tests use PostgreSQL and Alembic migrations rather than SQLite. Never point the test URL at a development or production database.
 
-Latest local test run: **117 passed, 96% application coverage**, including 22 Activity Logs tests. Re-run the commands above to measure current results and coverage.
+Re-run the commands above to measure current test results and coverage.
 
 Clean up only the test service after testing:
 
@@ -231,7 +285,7 @@ For schema changes, generate and review a new Alembic revision before applying i
 - Database constraints prevent duplicate records and invalid relationships. Validation errors omit submitted input; unexpected errors use a generic response.
 - Non-development environments require an explicit JWT secret and disabled debug mode. Local database ports bind to loopback.
 
-This is a technical assessment, not a production-ready hosted service. Refresh tokens, email verification, invitation delivery, account recovery, rate limiting, MFA, and single-token logout are not implemented. Statuses accept any supported value without a transition state machine. Substring search does not use a trigram index.
+This is a technical assessment, not a production-ready hosted service. Email verification, invitation delivery, account recovery, rate limiting, MFA, and individual access JWT revocation are not implemented. Statuses accept any supported value without a transition state machine. Substring search does not use a trigram index.
 
 ## Task Status History
 

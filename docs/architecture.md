@@ -141,9 +141,11 @@ SQLite is not used as a substitute.
 - Project and task searches use literal, case-insensitive substring matching
   with allowlisted sort columns. No trigram extension/index is installed;
   ordinary B-tree indexes do not speed up arbitrary substring searches.
-- Access tokens are simple and stateless, with token-version checks against the
-  database. There is no single-token logout endpoint; a password change
-  invalidates all access tokens. Refresh tokens, email verification, password
+- Access tokens use token-version checks against the database. Refresh tokens
+  are stored as hashes and rotate within independent login families. Logout
+  revokes a refresh family; existing access JWTs remain valid until expiry.
+  Password changes invalidate access JWTs and revoke all refresh sessions under
+  the same user row lock used for token issuance. Email verification, password
   recovery, MFA, and rate limiting are outside the current scope.
 - Project and task statuses permit any valid transition. A workflow state
   machine is not part of this implementation.

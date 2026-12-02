@@ -34,6 +34,7 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-projectflow-api}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-projectflow-client}
       ACCESS_TOKEN_LIFETIME_MINUTES: ${ACCESS_TOKEN_LIFETIME_MINUTES:-30}
+      REFRESH_TOKEN_LIFETIME_DAYS: ${REFRESH_TOKEN_LIFETIME_DAYS:-7}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-projectflow}:${POSTGRES_PASSWORD:-projectflow}@db:5432/${POSTGRES_DB:-projectflow}
     ports:
       - "${BACKEND_PORT:-8000}:8000"

@@ -10,6 +10,7 @@ engine = create_engine(
     settings.database_url,
     connect_args={"connect_timeout": 3},
     pool_pre_ping=True,
+    hide_parameters=True,
 )
 SessionLocal: sessionmaker[Session] = sessionmaker(
     bind=engine,

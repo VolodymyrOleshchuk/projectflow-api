@@ -1,5 +1,7 @@
-"""Password hashing and JWT access token helpers."""
+"""Password hashing, JWT access tokens, and opaque refresh token helpers."""
 
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -10,6 +12,16 @@ from app.core.config import Settings, get_settings
 
 _password_hash = PasswordHash.recommended()
 _dummy_password_hash = _password_hash.hash("projectflow-dummy-password-not-for-use")
+
+
+def generate_refresh_token() -> str:
+    """Generate an opaque bearer secret with 256 bits of random entropy."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_refresh_token(token: str) -> str:
+    """Hash a high-entropy token for indexed lookup without retaining its secret."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def hash_password(password: str) -> str:

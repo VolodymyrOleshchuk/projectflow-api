@@ -1,5 +1,7 @@
 """Authentication request and response schemas."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
@@ -45,7 +47,22 @@ class LoginRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """Bearer access token response."""
+    """Bearer access token and the opaque secret for the next refresh."""
 
-    access_token: str
+    access_token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     token_type: str = "bearer"
+
+
+class RefreshTokenRequest(BaseModel):
+    """A refresh secret is supplied in the JSON body, never the URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=512, repr=False)
+
+
+class LogoutResponse(BaseModel):
+    """Idempotent refresh-session logout confirmation."""
+
+    status: Literal["ok"] = "ok"

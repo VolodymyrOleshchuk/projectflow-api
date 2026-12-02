@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     jwt_issuer: str = "projectflow-api"
     jwt_audience: str = "projectflow-client"
     access_token_lifetime_minutes: int = 30
+    refresh_token_lifetime_days: int = 7
 
     @model_validator(mode="after")
     def validate_jwt_configuration(self) -> "Settings":
@@ -45,6 +46,8 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must contain at least 32 bytes")
         if self.access_token_lifetime_minutes < 1:
             raise ValueError("ACCESS_TOKEN_LIFETIME_MINUTES must be positive")
+        if self.refresh_token_lifetime_days < 1:
+            raise ValueError("REFRESH_TOKEN_LIFETIME_DAYS must be positive")
         if self.environment.lower() != "development" and self.debug:
             raise ValueError("DEBUG must be disabled outside development")
 

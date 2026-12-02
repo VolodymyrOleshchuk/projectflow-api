@@ -1,6 +1,7 @@
 """User profile and password management business logic."""
 
 import logging
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ApplicationError
 from app.core.security import hash_password, verify_password
 from app.models.user import User
+from app.repositories.refresh_token import RefreshTokenRepository
 from app.repositories.user import UserRepository
 from app.schemas.user import ChangePasswordRequest, UserProfileUpdate
 
@@ -21,6 +23,7 @@ class UserService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.users = UserRepository(session)
+        self.refresh_tokens = RefreshTokenRepository(session)
 
     def get_profile(self, user_id: UUID) -> User:
         """Return a user's public profile source record."""
@@ -64,7 +67,7 @@ class UserService:
         user_id: UUID,
         request: ChangePasswordRequest,
     ) -> None:
-        """Replace a password and revoke previously issued access tokens."""
+        """Replace a password and revoke access and refresh tokens atomically."""
         with self.session.begin():
             user = self.users.get_by_id(user_id, for_update=True)
             if user is None:
@@ -84,6 +87,7 @@ class UserService:
             user.hashed_password = hash_password(request.new_password)
             user.token_version += 1
             self.session.flush()
+            self.refresh_tokens.revoke_for_user(user_id, datetime.now(UTC))
 
         logger.info("User password changed successfully")
 
