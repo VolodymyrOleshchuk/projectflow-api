@@ -229,3 +229,26 @@ For schema changes, generate and review a new Alembic revision before applying i
 - Non-development environments require an explicit JWT secret and disabled debug mode. Local database ports bind to loopback.
 
 This is a technical assessment, not a production-ready hosted service. Refresh tokens, email verification, invitation delivery, account recovery, rate limiting, MFA, and single-token logout are not implemented. Statuses accept any supported value without a transition state machine. Substring search does not use a trigram index.
+
+## Task Status History
+
+Task status changes are automatically recorded in PostgreSQL.
+
+Each history entry includes:
+- Previous status
+- New status
+- User who changed the status
+- Timestamp
+
+History is available through:
+
+GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/status-history
+
+The endpoint supports limit/offset pagination and enforces
+workspace and project access permissions.
+
+Status changes and history records are saved in the same
+database transaction. Repeated updates to the same status
+do not create duplicate history entries.
+
+History is deleted when its parent task is deleted.

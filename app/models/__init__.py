@@ -5,6 +5,7 @@ from app.models.comment import Comment
 from app.models.project import Project
 from app.models.project_member import ProjectMember
 from app.models.task import Task
+from app.models.task_status_history import TaskStatusHistory
 from app.models.user import User
 from app.models.workspace import Workspace
 from app.models.workspace_member import WorkspaceMember
@@ -15,6 +16,7 @@ __all__ = [
     "Project",
     "ProjectMember",
     "Task",
+    "TaskStatusHistory",
     "User",
     "Workspace",
     "WorkspaceMember",

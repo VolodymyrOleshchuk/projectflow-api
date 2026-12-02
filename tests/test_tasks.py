@@ -772,7 +772,7 @@ def test_project_removal_and_role_demotion_clear_only_lost_access(
     db_session: Session,
 ) -> None:
     owner_id, owner_token = create_account(auth_client, "owner@example.com")
-    admin_id, admin_token = create_account(auth_client, "admin@example.com")
+    admin_id, _ = create_account(auth_client, "admin@example.com")
     workspace_id = create_workspace(auth_client, owner_token)
     assert (
         add_workspace_member(
@@ -828,8 +828,14 @@ def test_project_removal_and_role_demotion_clear_only_lost_access(
     )
     assert demoted.status_code == 200
     db_session.expire_all()
-    assert db_session.get(Task, UUID(task_a["id"])).assigned_to == admin_id
-    assert db_session.get(Task, UUID(task_b["id"])).assigned_to is None
+
+    stored_task_a = db_session.get(Task, UUID(task_a["id"]))
+    stored_task_b = db_session.get(Task, UUID(task_b["id"]))
+
+    assert stored_task_a is not None
+    assert stored_task_b is not None
+    assert stored_task_a.assigned_to == admin_id
+    assert stored_task_b.assigned_to is None
 
     removed_project_access = auth_client.delete(
         f"/api/v1/workspaces/{workspace_id}/projects/{project_a}/members/{admin_id}",
@@ -837,9 +843,16 @@ def test_project_removal_and_role_demotion_clear_only_lost_access(
     )
 
     db_session.expire_all()
-    assert db_session.get(Task, UUID(task_a["id"])).assigned_to is None
-    assert db_session.get(Task, UUID(task_b["id"])).assigned_to is None
+
+    stored_task_a = db_session.get(Task, UUID(task_a["id"]))
+    stored_task_b = db_session.get(Task, UUID(task_b["id"]))
+
+    assert stored_task_a is not None
+    assert stored_task_b is not None
+    assert stored_task_a.assigned_to is None
+    assert stored_task_b.assigned_to is None
     assert removed_project_access.status_code == 200
+
     assert db_session.get(User, owner_id) is not None
     assert db_session.get(User, admin_id) is not None
 
@@ -1279,3 +1292,140 @@ def test_task_list_rejects_invalid_filter_sort_and_pagination_values(
     for params in invalid_parameters:
         response = auth_client.get(path, headers=bearer(owner_token), params=params)
         assert response.status_code == 422, params
+
+
+def test_task_status_history_records_changes(
+    auth_client: TestClient,
+) -> None:
+    owner_id, token = create_account(auth_client, "history-owner@example.com")
+    workspace_id = create_workspace(auth_client, token)
+
+    project = create_project(auth_client, token, workspace_id)
+    assert project.status_code == 201
+    project_id = project.json()["id"]
+
+    task = create_task(auth_client, token, workspace_id, project_id)
+    assert task.status_code == 201
+    task_id = task.json()["id"]
+
+    url = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}"
+    headers = bearer(token)
+
+    response = auth_client.get(f"{url}/status-history", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["total"] == 0
+
+    for new_status in ("in_progress", "review", "done"):
+        response = auth_client.patch(
+            f"{url}/status",
+            headers=headers,
+            json={"status": new_status},
+        )
+        assert response.status_code == 200
+
+    response = auth_client.get(f"{url}/status-history", headers=headers)
+    assert response.status_code == 200
+
+    body = response.json()
+    assert body["total"] == 3
+
+    assert [(item["old_status"], item["new_status"]) for item in body["items"]] == [
+        ("review", "done"),
+        ("in_progress", "review"),
+        ("todo", "in_progress"),
+    ]
+
+    assert all(item["changed_by"] == str(owner_id) for item in body["items"])
+
+    response = auth_client.get(
+        f"{url}/status-history",
+        headers=headers,
+        params={"limit": 1, "offset": 1},
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+    assert len(response.json()["items"]) == 1
+    assert response.json()["items"][0]["new_status"] == "review"
+
+    response = auth_client.patch(
+        f"{url}/status",
+        headers=headers,
+        json={"status": "done"},
+    )
+    assert response.status_code == 200
+
+    response = auth_client.get(f"{url}/status-history", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+
+
+def test_task_status_history_requires_access(
+    auth_client: TestClient,
+) -> None:
+    _, owner_token = create_account(auth_client, "history-admin@example.com")
+    member_id, member_token = create_account(auth_client, "history-member@example.com")
+    _, outsider_token = create_account(auth_client, "history-outsider@example.com")
+
+    workspace_id = create_workspace(auth_client, owner_token)
+
+    project = create_project(auth_client, owner_token, workspace_id)
+    assert project.status_code == 201
+    project_id = project.json()["id"]
+
+    task = create_task(auth_client, owner_token, workspace_id, project_id)
+    assert task.status_code == 201
+    task_id = task.json()["id"]
+
+    url = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}"
+
+    response = auth_client.get(f"{url}/status-history")
+    assert response.status_code == 401
+
+    response = auth_client.get(
+        f"{url}/status-history",
+        headers=bearer(outsider_token),
+    )
+    assert response.status_code == 404
+
+    response = add_workspace_member(
+        auth_client,
+        owner_token,
+        workspace_id,
+        "history-member@example.com",
+    )
+    assert response.status_code == 201
+
+    response = auth_client.get(
+        f"{url}/status-history",
+        headers=bearer(member_token),
+    )
+    assert response.status_code == 404
+
+    response = assign_project_member(
+        auth_client,
+        owner_token,
+        workspace_id,
+        project_id,
+        member_id,
+    )
+    assert response.status_code == 201
+
+    response = auth_client.get(
+        f"{url}/status-history",
+        headers=bearer(member_token),
+    )
+    assert response.status_code == 200
+
+    response = auth_client.patch(
+        f"{url}/status",
+        headers=bearer(member_token),
+        json={"status": "done"},
+    )
+    assert response.status_code == 403
+
+    response = auth_client.get(
+        f"{url}/status-history",
+        headers=bearer(owner_token),
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 0

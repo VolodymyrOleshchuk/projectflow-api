@@ -132,3 +132,25 @@ class TaskDeleteResponse(BaseModel):
     """Task deletion confirmation."""
 
     status: Literal["deleted"] = "deleted"
+
+
+class TaskStatusHistoryResponse(BaseModel):
+    """Public representation of a task status change."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    task_id: UUID
+    old_status: TaskStatus
+    new_status: TaskStatus
+    changed_by: UUID
+    changed_at: datetime
+
+
+class TaskStatusHistoryPage(BaseModel):
+    """Paginated task status history."""
+
+    items: list[TaskStatusHistoryResponse]
+    total: int
+    limit: int
+    offset: int

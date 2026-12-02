@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ApplicationError
 from app.models.task import Task
+from app.models.task_status_history import TaskStatusHistory
 from app.models.user import User
 from app.repositories.project import ProjectRepository
 from app.repositories.project_member import ProjectMemberRepository
 from app.repositories.task import TaskRepository
+from app.repositories.task_status_history import TaskStatusHistoryRepository
 from app.repositories.user import UserRepository
 from app.repositories.workspace_member import WorkspaceMemberRepository
 from app.schemas.common import SortOrder
@@ -58,6 +60,7 @@ class TaskService:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.tasks = TaskRepository(session)
+        self.status_history = TaskStatusHistoryRepository(session)
         self.projects = ProjectRepository(session)
         self.workspace_members = WorkspaceMemberRepository(session)
         self.project_members = ProjectMemberRepository(session)
@@ -239,10 +242,23 @@ class TaskService:
                     raise task_forbidden()
             elif actor_membership.role not in ("owner", "admin"):
                 raise task_forbidden()
-            task.status = status
-            self.session.flush()
+            old_status = task.status
 
-        logger.info("Task status changed to %s", status)
+            if old_status != status:
+                task.status = status
+
+                self.status_history.add(
+                    TaskStatusHistory(
+                        task_id=task_id,
+                        old_status=old_status,
+                        new_status=status,
+                        changed_by=actor_id,
+                    )
+                )
+
+        if old_status != status:
+            logger.info("Task status changed to %s", status)
+
         return task
 
     def change_priority(
@@ -290,6 +306,31 @@ class TaskService:
             self.session.flush()
 
         logger.info("Task deleted successfully")
+
+    def list_status_history(
+        self,
+        workspace_id: UUID,
+        project_id: UUID,
+        task_id: UUID,
+        actor_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[TaskStatusHistory], int]:
+        """Return status history only for an accessible task."""
+        with self.session.begin():
+            require_task_access(
+                self.session,
+                workspace_id,
+                project_id,
+                task_id,
+                actor_id,
+            )
+            return self.status_history.list_for_task(
+                task_id,
+                limit=limit,
+                offset=offset,
+            )
 
     def _lock_project(self, workspace_id: UUID, project_id: UUID) -> None:
         if self.projects.lock_by_id(workspace_id, project_id) is None:

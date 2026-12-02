@@ -25,6 +25,8 @@ from app.schemas.task import (
     TaskResponse,
     TaskSortBy,
     TaskStatus,
+    TaskStatusHistoryPage,
+    TaskStatusHistoryResponse,
     TaskStatusUpdate,
     TaskUpdate,
 )
@@ -252,3 +254,34 @@ def change_task_priority(
         request.priority,
     )
     return _task_response(task)
+
+
+@router.get(
+    "/{task_id}/status-history",
+    response_model=TaskStatusHistoryPage,
+    responses=error_responses(401, 404, 422, 500),
+)
+def list_task_status_history(
+    workspace_id: UUID,
+    project_id: UUID,
+    task_id: UUID,
+    actor: WorkspaceMemberAccess,
+    db: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> TaskStatusHistoryPage:
+    """Return the status change history of an accessible task."""
+    history, total = TaskService(db).list_status_history(
+        workspace_id,
+        project_id,
+        task_id,
+        actor.user_id,
+        limit=limit,
+        offset=offset,
+    )
+    return TaskStatusHistoryPage(
+        items=[TaskStatusHistoryResponse.model_validate(item) for item in history],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
