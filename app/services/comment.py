@@ -1,5 +1,6 @@
 """Comment business rules, authorization, and transaction boundaries."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -10,6 +11,8 @@ from app.models.user import User
 from app.repositories.comment import CommentRepository
 from app.services.task_access import require_task_access
 from app.services.workspace_access import lock_workspace_and_actor
+
+logger = logging.getLogger(__name__)
 
 
 def comment_not_found() -> ApplicationError:
@@ -66,7 +69,9 @@ class CommentService:
             result = self.comments.get_for_task(task_id, comment.id)
             if result is None:
                 raise comment_not_found()
-            return result
+
+        logger.info("Comment created successfully")
+        return result
 
     def list_for_user(
         self,
@@ -125,7 +130,9 @@ class CommentService:
                 raise comment_forbidden()
             comment.content = content
             self.session.flush()
-            return comment, author
+
+        logger.info("Comment updated successfully")
+        return comment, author
 
     def delete(
         self,
@@ -158,3 +165,5 @@ class CommentService:
                 raise comment_forbidden()
             self.session.delete(comment)
             self.session.flush()
+
+        logger.info("Comment deleted successfully")

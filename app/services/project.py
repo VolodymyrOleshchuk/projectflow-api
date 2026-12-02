@@ -1,5 +1,6 @@
 """Project business logic and transactions."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -20,6 +21,8 @@ from app.services.workspace_access import (
     lock_workspace_and_actor,
     require_roles,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _invalid_date_range() -> ApplicationError:
@@ -51,7 +54,7 @@ class ProjectService:
                 actor_id,
             )
             require_roles(actor_membership, ("owner", "admin"))
-            return self.projects.add(
+            project = self.projects.add(
                 Project(
                     workspace_id=workspace_id,
                     created_by=actor_id,
@@ -62,6 +65,8 @@ class ProjectService:
                     deadline=request.deadline,
                 )
             )
+        logger.info("Project created successfully")
+        return project
 
     def list_for_user(
         self,
@@ -140,7 +145,9 @@ class ProjectService:
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(project, field, value)
             self.session.flush()
-            return project
+
+        logger.info("Project updated successfully")
+        return project
 
     def change_status(
         self,
@@ -162,7 +169,9 @@ class ProjectService:
                 raise project_not_found()
             project.status = status
             self.session.flush()
-            return project
+
+        logger.info("Project status changed to %s", status)
+        return project
 
     def delete(
         self,
@@ -183,3 +192,5 @@ class ProjectService:
                 raise project_not_found()
             self.session.delete(project)
             self.session.flush()
+
+        logger.info("Project deleted successfully")

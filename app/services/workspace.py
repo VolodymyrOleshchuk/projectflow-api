@@ -1,5 +1,6 @@
 """Workspace business logic and transactions."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -14,6 +15,8 @@ from app.services.workspace_access import (
     require_roles,
     workspace_not_found,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceService:
@@ -41,7 +44,9 @@ class WorkspaceService:
                     role="owner",
                 )
             )
-            return workspace
+
+        logger.info("Workspace created successfully")
+        return workspace
 
     def list_for_user(self, user_id: UUID) -> list[tuple[Workspace, str]]:
         """List workspaces available to the user with their current roles."""
@@ -77,7 +82,9 @@ class WorkspaceService:
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(workspace, field, value)
             self.session.flush()
-            return workspace
+
+        logger.info("Workspace updated successfully")
+        return workspace
 
     def delete(self, workspace_id: UUID, actor_id: UUID) -> None:
         """Delete a workspace and let PostgreSQL cascade only its memberships."""
@@ -90,3 +97,5 @@ class WorkspaceService:
             require_roles(actor_membership, ("owner",))
             self.session.delete(workspace)
             self.session.flush()
+
+        logger.info("Workspace deleted successfully")

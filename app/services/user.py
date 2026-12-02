@@ -1,5 +1,6 @@
 """User profile and password management business logic."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -10,6 +11,8 @@ from app.core.security import hash_password, verify_password
 from app.models.user import User
 from app.repositories.user import UserRepository
 from app.schemas.user import ChangePasswordRequest, UserProfileUpdate
+
+logger = logging.getLogger(__name__)
 
 
 class UserService:
@@ -45,7 +48,9 @@ class UserService:
                 for field, value in changes.items():
                     setattr(user, field, value)
                 self.session.flush()
-                return user
+
+            logger.info("User profile updated successfully")
+            return user
         except IntegrityError:
             if (
                 "email" in changes
@@ -79,6 +84,8 @@ class UserService:
             user.hashed_password = hash_password(request.new_password)
             user.token_version += 1
             self.session.flush()
+
+        logger.info("User password changed successfully")
 
     @staticmethod
     def _not_found() -> ApplicationError:

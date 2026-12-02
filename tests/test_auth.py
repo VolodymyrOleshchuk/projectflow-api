@@ -1,5 +1,6 @@
 """PostgreSQL integration tests for registration and JWT authentication."""
 
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -521,3 +522,54 @@ def test_concurrent_password_changes(test_engine: Engine) -> None:
     finally:
         with test_engine.begin() as connection:
             connection.execute(delete(User).where(User.id == user_id))
+
+
+def test_registration_logs_success(
+    auth_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.INFO, logger="app.services.auth"):
+        response = register(auth_client)
+
+    assert response.status_code == 201
+    assert "User registered successfully" in caplog.text
+    assert PASSWORD not in caplog.text
+    assert "alice@example.com" not in caplog.text
+
+
+def test_login_logs_success_without_credentials(
+    auth_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert register(auth_client).status_code == 201
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="app.services.auth"):
+        response = login(auth_client)
+
+    assert response.status_code == 200
+    assert "User logged in successfully" in caplog.text
+    assert PASSWORD not in caplog.text
+    assert "alice@example.com" not in caplog.text
+    assert response.json()["access_token"] not in caplog.text
+
+
+def test_failed_login_logs_warning(
+    auth_client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert register(auth_client).status_code == 201
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="app.services.auth"):
+        response = login(auth_client, password="incorrect-password")
+
+    assert response.status_code == 401
+    assert any(
+        record.levelno == logging.WARNING
+        and record.getMessage() == "Login failed: invalid credentials"
+        for record in caplog.records
+    )
+    assert "User logged in successfully" not in caplog.text
+    assert "incorrect-password" not in caplog.text
+    assert "alice@example.com" not in caplog.text

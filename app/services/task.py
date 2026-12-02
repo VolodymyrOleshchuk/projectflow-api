@@ -1,5 +1,6 @@
 """Task business rules, authorization, and transaction boundaries."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -29,6 +30,8 @@ from app.services.workspace_access import (
     lock_workspace_and_actor,
     require_roles,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def task_forbidden() -> ApplicationError:
@@ -83,7 +86,7 @@ class TaskService:
                     project_id,
                     request.assigned_to,
                 )
-            return self.tasks.add(
+            task = self.tasks.add(
                 Task(
                     workspace_id=workspace_id,
                     project_id=project_id,
@@ -96,6 +99,9 @@ class TaskService:
                     created_by=actor_id,
                 )
             )
+
+        logger.info("Task created successfully")
+        return task
 
     def list_for_user(
         self,
@@ -171,7 +177,9 @@ class TaskService:
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(task, field, value)
             self.session.flush()
-            return task
+
+        logger.info("Task updated successfully")
+        return task
 
     def change_assignment(
         self,
@@ -199,7 +207,9 @@ class TaskService:
                 )
             task.assigned_to = assigned_to
             self.session.flush()
-            return task
+
+        logger.info("Task assignment changed successfully")
+        return task
 
     def change_status(
         self,
@@ -231,7 +241,9 @@ class TaskService:
                 raise task_forbidden()
             task.status = status
             self.session.flush()
-            return task
+
+        logger.info("Task status changed to %s", status)
+        return task
 
     def change_priority(
         self,
@@ -253,7 +265,9 @@ class TaskService:
             task = self._lock_task(workspace_id, project_id, task_id)
             task.priority = priority
             self.session.flush()
-            return task
+
+        logger.info("Task priority changed to %s", priority)
+        return task
 
     def delete(
         self,
@@ -274,6 +288,8 @@ class TaskService:
             task = self._lock_task(workspace_id, project_id, task_id)
             self.session.delete(task)
             self.session.flush()
+
+        logger.info("Task deleted successfully")
 
     def _lock_project(self, workspace_id: UUID, project_id: UUID) -> None:
         if self.projects.lock_by_id(workspace_id, project_id) is None:

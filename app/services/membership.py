@@ -1,5 +1,6 @@
 """Workspace membership authorization and mutation transactions."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +20,8 @@ from app.services.workspace_access import (
     workspace_member_not_found,
     workspace_not_found,
 )
+
+logger = logging.getLogger(__name__)
 
 _MEMBERSHIP_PRIMARY_KEY = "pk_workspace_members"
 
@@ -101,7 +104,9 @@ class MembershipService:
                         role=request.role,
                     )
                 )
-                return membership, target_user
+
+            logger.info("Workspace member added successfully")
+            return membership, target_user
         except IntegrityError as exc:
             if _is_membership_duplicate(exc):
                 raise _duplicate_membership_error() from None
@@ -143,7 +148,9 @@ class MembershipService:
             target_user = self.users.get_by_id(target_user_id)
             if target_user is None:
                 raise workspace_member_not_found()
-            return target_membership, target_user
+
+        logger.info("Workspace member role changed successfully")
+        return target_membership, target_user
 
     def remove_member(
         self,
@@ -174,6 +181,8 @@ class MembershipService:
             self.tasks.unassign_user_from_workspace(workspace_id, target_user_id)
             self.session.delete(target_membership)
             self.session.flush()
+
+        logger.info("Workspace member removed successfully")
 
     @staticmethod
     def _authorize_add(actor_role: str, requested_role: str) -> None:

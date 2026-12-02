@@ -1,5 +1,6 @@
 """Project assignment business logic and transactions."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -22,6 +23,8 @@ from app.services.workspace_access import (
     require_roles,
     workspace_member_not_found,
 )
+
+logger = logging.getLogger(__name__)
 
 _PROJECT_MEMBER_PRIMARY_KEY = "pk_project_members"
 
@@ -114,7 +117,9 @@ class ProjectMembershipService:
                         user_id=target_user_id,
                     )
                 )
-                return assignment, target_user
+
+            logger.info("Project member added successfully")
+            return assignment, target_user
         except IntegrityError as error:
             if _is_duplicate_assignment(error):
                 raise _assignment_exists() from None
@@ -152,3 +157,5 @@ class ProjectMembershipService:
                 raise project_not_found()
             self.session.delete(assignment)
             self.session.flush()
+
+        logger.info("Project member removed successfully")
