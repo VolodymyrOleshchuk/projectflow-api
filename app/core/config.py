@@ -5,7 +5,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import EmailStr, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,6 +45,39 @@ class Settings(BaseSettings):
     refresh_token_cleanup_enabled: bool = True
     refresh_token_cleanup_interval_seconds: int = Field(default=3600, ge=1)
     refresh_token_retention_days: int = Field(default=7, ge=1)
+    email_notifications_enabled: bool = False
+    smtp_host: str = "127.0.0.1"
+    smtp_port: int = Field(default=1025, ge=1, le=65535)
+    smtp_username: str = Field(default="", repr=False)
+    smtp_password: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    smtp_from_email: EmailStr = "projectflow@example.com"
+    smtp_starttls: bool = False
+    smtp_ssl: bool = False
+    smtp_timeout_seconds: float = Field(default=5, gt=0, le=10)
+
+    @field_validator("smtp_host")
+    @classmethod
+    def validate_smtp_host(cls, value: str) -> str:
+        if (
+            not value
+            or any(character.isspace() for character in value)
+            or "\x00" in value
+        ):
+            raise ValueError("SMTP_HOST must be a nonempty host without whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def validate_smtp_configuration(self) -> "Settings":
+        if self.smtp_ssl and self.smtp_starttls:
+            raise ValueError("SMTP_SSL and SMTP_STARTTLS cannot both be enabled")
+        password = self.smtp_password.get_secret_value()
+        if bool(self.smtp_username) != bool(password):
+            raise ValueError(
+                "SMTP_USERNAME and SMTP_PASSWORD must be supplied together"
+            )
+        if self.smtp_username and not (self.smtp_ssl or self.smtp_starttls):
+            raise ValueError("SMTP authentication requires SSL or STARTTLS")
+        return self
 
     @field_validator("celery_broker_url")
     @classmethod

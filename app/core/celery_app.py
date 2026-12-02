@@ -8,10 +8,13 @@ from celery.signals import worker_process_init, worker_process_shutdown
 from app.core.config import Settings, get_settings
 
 CLEANUP_TASK = "projectflow.cleanup_refresh_tokens"
+ASSIGNMENT_EMAIL_TASK = "projectflow.send_task_assignment_email"
 
 
 def create_celery_app(settings: Settings) -> Celery:
-    application = Celery("projectflow", include=["app.tasks.refresh_tokens"])
+    application = Celery(
+        "projectflow", include=["app.tasks.refresh_tokens", "app.tasks.notifications"]
+    )
     application.conf.update(
         broker_url=settings.celery_broker_url,
         broker_connection_timeout=1,

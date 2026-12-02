@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.cache import cache_for_session
 from app.core.exceptions import ApplicationError
+from app.core.notifications import enqueue_task_assignment
 from app.models.activity_log import ActivityLog
 from app.models.task import Task
 from app.models.task_status_history import TaskStatusHistory
@@ -120,6 +121,8 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task created successfully")
+        if task.assigned_to is not None:
+            enqueue_task_assignment(task.id, task.assigned_to)
         return task
 
     def list_for_user(
@@ -275,6 +278,7 @@ class TaskService:
                     project_id,
                     assigned_to,
                 )
+            previous_assignee = task.assigned_to
             task.assigned_to = assigned_to
             if self.session.is_modified(task, include_collections=False):
                 self.activities.add(
@@ -290,6 +294,8 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task assignment changed successfully")
+        if assigned_to is not None and assigned_to != previous_assignee:
+            enqueue_task_assignment(task_id, assigned_to)
         return task
 
     def change_status(

@@ -254,6 +254,48 @@ Tests use PostgreSQL for retention/rollback/concurrency and a real separate Cele
 process with a random queue and fresh test database for delivery/idempotence.
 They never enqueue cleanup against development data.
 
+## Assignment email notifications
+
+[`TaskService`](../app/services/task.py) enqueues notifications after a successful
+create-with-assignee or changed assignment transaction. Unassignment, unchanged
+assignments, other updates, failed authorization/validation, and rollback do not
+enqueue. The [publisher](../app/core/notifications.py) sends only task/recipient
+UUIDs, disables publish retries on the request path, and catches broker failures
+with a generic warning so committed business operations remain successful.
+
+The [Celery task](../app/tasks/notifications.py) opens/closes an independent
+`SessionLocal`. The [notification service](../app/services/notifications.py) loads
+current data inside a read transaction and requires an active recipient, matching
+assignee, workspace membership, and the existing project visibility rules.
+Obsolete jobs are skipped. SMTP runs after that transaction and outside HTTP.
+
+The reusable [SMTP service](../app/core/email.py) uses stdlib `smtplib` and
+`EmailMessage`, validated addresses, injection-safe headers, plain text, verified
+SSL/STARTTLS, and bounded socket timeouts. Only task title/project name enter the
+body. Descriptions, comments, passwords, and tokens are excluded. SMTP credentials
+are secret settings; logs omit recipients, content, and exception details.
+
+`EMAIL_NOTIFICATIONS_ENABLED` defaults off standalone and on in Compose. The
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`,
+`SMTP_STARTTLS`, `SMTP_SSL`, and `SMTP_TIMEOUT_SECONDS` settings configure delivery.
+Credentials must be paired and use TLS; SSL and STARTTLS are mutually exclusive.
+Compose uses internal Mailpit SMTP port 1025 with no forwarding and publishes
+only its UI at `127.0.0.1:8025`. Mailpit does not affect API readiness.
+
+Transient network/SMTP 4xx failures retry up to three times with 5/10/20-second
+backoff and fresh authorization checks. Authentication, configuration, permanent
+recipient, and SMTP 5xx failures stop. Database/other unexpected errors stop with
+a generic failure. Existing Celery execution limits and late acknowledgements
+apply. Retries/redelivery or ambiguous SMTP acceptance can duplicate messages.
+
+There is no outbox: commit-to-publish crashes and broker outages can lose jobs,
+while an ambiguous publish failure may already have queued one. The database
+check cannot be atomic with SMTP; access may change immediately afterwards.
+Reassignment back to a previous recipient can make an old job appear current.
+There is no exactly-once guarantee or durable notification ledger. Tests cover
+transactions, current visibility, payload/log secrecy, SMTP validation and retries;
+delivery verification uses isolated PostgreSQL, Redis, Celery, and Mailpit resources.
+
 ## Engineering trade-offs
 
 - Synchronous SQLAlchemy sessions and synchronous database handlers match the

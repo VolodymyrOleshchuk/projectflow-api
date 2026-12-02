@@ -15,10 +15,11 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - Optional Redis caching for project and task lists, with current authorization checks.
 - Redis-backed IP rate limits for login, registration, and refresh.
 - Celery Worker/Beat processing for refresh-token retention cleanup.
+- Background plain-text task assignment emails, with local Mailpit delivery.
 
 ## Tech stack
 
-Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Redis, Celery, Docker Compose, Pytest, Ruff, and GitHub Actions.
+Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Redis, Celery, SMTP/Mailpit, Docker Compose, Pytest, Ruff, and GitHub Actions.
 
 ## Quick start with Docker
 
@@ -28,7 +29,7 @@ From the repository root, with Docker and Docker Compose installed:
 docker compose up --build -d
 ```
 
-Compose starts PostgreSQL and Redis, applies migrations, and starts the API. Separate Celery Worker and Beat services start after backend readiness confirms migrations completed. API readiness does not depend on Redis or workers. No `.env` file is required for the default local setup.
+Compose starts PostgreSQL, Redis, Mailpit, and the API after migrations. Separate Celery Worker and Beat services start after backend readiness confirms migrations completed. API readiness does not depend on Redis, workers, or Mailpit. Assignment emails are enabled through internal Mailpit for this local demonstration; no forwarding is configured. No `.env` file is required.
 
 | Resource | URL |
 | --- | --- |
@@ -36,6 +37,7 @@ Compose starts PostgreSQL and Redis, applies migrations, and starts the API. Sep
 | ReDoc | http://localhost:8000/redoc |
 | Health | http://localhost:8000/api/v1/health |
 | Database readiness | http://localhost:8000/api/v1/ready |
+| Mailpit inbox | http://localhost:8025 |
 
 ```bash
 docker compose ps
@@ -172,6 +174,12 @@ See [`.env.example`](.env.example) for the full list of local settings.
 | `REFRESH_TOKEN_CLEANUP_ENABLED` | Schedule/execute cleanup; defaults to `true`; disabling also makes manual deliveries no-ops. |
 | `REFRESH_TOKEN_CLEANUP_INTERVAL_SECONDS` | Positive schedule interval; defaults to 3600 seconds. |
 | `REFRESH_TOKEN_RETENTION_DAYS` | Positive retention after the whole family expires; defaults to 7 days. |
+| `EMAIL_NOTIFICATIONS_ENABLED` | Defaults to `false` standalone, `true` in Compose with Mailpit. |
+| `SMTP_HOST`, `SMTP_PORT` | Defaults to `127.0.0.1:1025` standalone, `mailpit:1025` in Compose. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional credentials, supplied together; authentication requires SSL or STARTTLS. |
+| `SMTP_FROM_EMAIL` | Valid sender address; defaults to `projectflow@example.com`. |
+| `SMTP_STARTTLS`, `SMTP_SSL` | Default `false`; mutually exclusive. TLS verifies server certificates. |
+| `SMTP_TIMEOUT_SECONDS` | Per-socket timeout, greater than 0 and at most 10 seconds; defaults to 5. |
 | `POSTGRES_*`, `BACKEND_PORT` | Local Docker Compose database settings and exposed ports. |
 | `TEST_DATABASE_URL` | Separate PostgreSQL database ending in `_test`. |
 
@@ -455,6 +463,43 @@ a separate-process Celery integration test using real Redis, a random queue in
 test Redis database 1, and a newly created PostgreSQL test database. The test role
 needs `CREATEDB`; the fixture drops only its own database and queue keys. Eager
 mode is not used for delivery verification. GitHub Actions runs this test too.
+
+## Assignment email notifications
+
+Creating an assigned task, assigning an unassigned task, or changing its assignee
+enqueues an email after the service transaction commits. Unchanged assignments,
+unassignment, unrelated updates, validation/authorization failures, and rolled-back
+operations do not enqueue messages. SMTP never runs in the HTTP request process.
+
+Redis carries only task and recipient UUIDs. The Celery worker opens its own
+database session and checks the current task, assignee, active account, workspace
+membership, and project access on every attempt. Deleted, obsolete, or unauthorized
+notifications are skipped. Emails contain only a short assignment notice, task
+title, and project name; task descriptions, comments, tokens, and credentials are
+excluded. Addresses are validated, header injection is rejected, and bodies are
+plain text. Logs contain generic status messages rather than recipients or content.
+
+Open [Mailpit](http://localhost:8025) to inspect Compose emails. SMTP port 1025 is
+internal to Docker; only the web interface is published on `127.0.0.1:8025`.
+Mailpit captures messages without forwarding them to real recipients. Standalone
+email is disabled by default; explicitly enable it and configure SMTP to use a
+real server. Keep credentials outside version control and enable SSL or STARTTLS
+for production SMTP. Mailpit availability does not determine API readiness.
+
+The stdlib SMTP client uses bounded socket timeouts. Transient network failures
+and SMTP 4xx responses retry at most three times with 5/10/20-second backoff,
+reloading assignment/access each time. Authentication, TLS/configuration, permanent
+recipient, and other SMTP 5xx errors stop without unnecessary retries. Delivery
+failure never rolls back a successful task operation.
+
+Enqueueing is best effort after commit, without a transactional outbox. A crash
+between commit and publish or a broker outage can lose a notification; an ambiguous
+publish failure may also have queued it. SMTP acceptance followed by connection
+loss, retries, or worker redelivery can produce duplicates. Exactly-once delivery
+and a durable delivery history are not provided. The database check and SMTP send
+are separate steps, so assignment/access can change immediately after that check.
+Reassignment back to the same user can also make an older queued job appear current.
+Mailpit storage is ephemeral in this development setup.
 
 ## Security and limitations
 

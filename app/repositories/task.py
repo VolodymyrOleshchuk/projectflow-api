@@ -26,6 +26,10 @@ class TaskRepository:
         self.session.flush()
         return task
 
+    def get_by_id(self, task_id: UUID) -> Task | None:
+        """Background callers must recheck current recipient access before use."""
+        return self.session.scalar(select(Task).where(Task.id == task_id))
+
     def get_for_project(
         self,
         workspace_id: UUID,

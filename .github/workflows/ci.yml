@@ -35,6 +35,7 @@ jobs:
       DATABASE_URL: postgresql+psycopg://projectflow:projectflow_ci_only@127.0.0.1:5432/projectflow
       TEST_DATABASE_URL: postgresql+psycopg://projectflow:projectflow_ci_only@127.0.0.1:5432/projectflow_test
       TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      EMAIL_NOTIFICATIONS_ENABLED: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,7 +53,7 @@ jobs:
         run: python -m ruff check .
       - name: Check Ruff formatting
         run: python -m ruff format --check .
-      - name: Run full suite including separate Celery worker integration
+      - name: Run full suite including Celery and email notification tests
         run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml
       - name: Check Alembic metadata
         env:
