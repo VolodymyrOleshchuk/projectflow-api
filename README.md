@@ -296,6 +296,19 @@ test services.
 [View full-size diagram](docs/diagrams/docker-infrastructure.svg) |
 [Editable Draw.io source](docs/diagrams/docker-infrastructure.drawio)
 
+## Authentication Flow
+
+ProjectFlow implements secure authentication using Argon2id password
+hashing, JWT access tokens, and rotating refresh tokens.
+
+The diagram illustrates user registration, login, protected requests,
+role-based authorization, refresh token rotation, and session revocation.
+
+![ProjectFlow Authentication Flow](docs/diagrams/authentication-flow.svg)
+
+[View full-size diagram](docs/diagrams/authentication-flow.svg) |
+[Editable Draw.io source](docs/diagrams/authentication-flow.drawio)
+
 ## Database Schema
 
 The Entity Relationship Diagram (ERD) illustrates the PostgreSQL database schema,
