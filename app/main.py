@@ -14,6 +14,8 @@ from starlette.responses import Response
 from app.api.v1.router import api_router
 from app.core.cache import ResponseCache
 from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.core.events import EventPublisher
 from app.core.exceptions import (
     ApplicationError,
     application_error_handler,
@@ -23,6 +25,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import configure_logging
 from app.core.rate_limit import RateLimiter
+from app.core.realtime import RealtimeConnections
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +40,13 @@ def create_app() -> FastAPI:
         logger.info("Starting %s", settings.app_name)
         await run_in_threadpool(application.state.response_cache.start)
         await run_in_threadpool(application.state.rate_limiter.start)
+        await run_in_threadpool(application.state.event_publisher.start)
+        await application.state.realtime.start()
         try:
             yield
         finally:
+            await application.state.realtime.close()
+            await run_in_threadpool(application.state.event_publisher.close)
             await run_in_threadpool(application.state.rate_limiter.close)
             await run_in_threadpool(application.state.response_cache.close)
             logger.info("Shutting down %s", settings.app_name)
@@ -56,6 +63,8 @@ def create_app() -> FastAPI:
     app.include_router(api_router, prefix="/api/v1")
     app.state.response_cache = ResponseCache(settings)
     app.state.rate_limiter = RateLimiter(settings)
+    app.state.event_publisher = EventPublisher(settings)
+    app.state.realtime = RealtimeConnections(settings, SessionLocal)
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(

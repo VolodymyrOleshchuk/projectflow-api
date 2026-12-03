@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     redis_url: str = Field(default="redis://127.0.0.1:6379/0", repr=False)
     cache_enabled: bool = True
     cache_ttl_seconds: int = Field(default=60, ge=1)
+    websocket_enabled: bool = True
+    websocket_auth_timeout_seconds: float = Field(default=5, gt=0, le=30)
+    websocket_access_check_interval_seconds: float = Field(default=15, gt=0, le=60)
     rate_limit_enabled: bool = True
     rate_limit_window_seconds: int = Field(default=60, ge=1)
     rate_limit_login_requests: int = Field(default=10, ge=1)

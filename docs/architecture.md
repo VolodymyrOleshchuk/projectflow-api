@@ -4,7 +4,7 @@ These notes describe the current implementation, not a future design. The
 application is a modular monolith with modules grouped by responsibility.
 FastAPI handles HTTP; separate Celery Worker and Beat processes handle scheduled
 maintenance. PostgreSQL owns persistent data; Redis provides caching, counters,
-and the task broker.
+the task broker, and ephemeral project Pub/Sub notifications.
 
 ## HTTP request flow
 
@@ -295,6 +295,54 @@ Reassignment back to a previous recipient can make an old job appear current.
 There is no exactly-once guarantee or durable notification ledger. Tests cover
 transactions, current visibility, payload/log secrecy, SMTP validation and retries;
 delivery verification uses isolated PostgreSQL, Redis, Celery, and Mailpit resources.
+
+## Project WebSocket notifications
+
+The [WebSocket router](../app/api/v1/realtime.py) exposes a receive-only project
+subscription alongside REST. [RealtimeConnections](../app/core/realtime.py)
+accepts an access JWT in the initial `auth` message (bounded timeout), or a
+Bearer handshake header. URL query parameters are rejected. After authorization
+and the Redis subscription acknowledgement, `ready` confirms the connection.
+No resource data or business commands travel from clients through this channel.
+
+[Subscription authorization](../app/services/realtime.py) reuses JWT validation
+and repositories for active accounts, token versions, workspace membership and
+project visibility. Each check uses a fresh short transaction in a thread pool,
+before every event and periodically during idle time. Owners/admins retain
+workspace-wide project visibility; members require project assignments. Expired
+credentials, password changes and current access revocation close the socket.
+The check-to-network-send race cannot be eliminated without holding database
+locks across network operations. No session is retained by a connection.
+
+Task/comment services call the [publisher](../app/core/events.py) after their
+explicit commit, alongside existing activity logging, history, cache invalidation
+and assignment emails. A shared synchronous Redis pool publishes only validated
+[identifier envelopes](../app/schemas/realtime.py). Automatic membership-related
+unassignments and cascades do not emit individual socket events. Direct service
+callers must attach the optional publisher to `session.info`, as the request
+database dependency does; direct SQL does not emit events.
+
+Each connection uses a project/workspace channel, an asynchronous redis-py
+subscription, a receiver that rejects client application messages, and an idle
+authorization/Redis health watcher. These coroutines are supervised and cancelled
+together. There are no application event queues; sends have a two-second timeout.
+Redis pools, subscriptions and coroutines are released on disconnect/shutdown,
+including ASGI cancellation. Pool capacity bounds subscriptions; the Docker
+WebSocket transport also bounds frames/queues. Invalid or wrong-scope Redis
+events are ignored with generic warnings. Publishing and subscriptions are
+independent of response caching and authentication rate limiting.
+
+Redis connection failures close sockets with `1013`; clients reconnect with
+backoff/jitter, authenticate again and reload REST state after `ready`. REST
+availability/readiness is independent. Pub/Sub has no durable storage or replay,
+and logical Redis databases do not isolate its channels. Channels contain
+workspace/project UUIDs and use a separate namespace; deployments must isolate
+environments and protect Redis access. Separate API instances need shared JWT
+configuration. There is no ordering guarantee across concurrent publishers,
+outbox, or exactly-once delivery. The commit-to-publish gap, outages and crashes
+can lose events; clients must tolerate duplicates and reload current data.
+Configuration, close codes, supported types and an executable client example are
+documented in the [README](../README.md#project-websocket-updates).
 
 ## Engineering trade-offs
 

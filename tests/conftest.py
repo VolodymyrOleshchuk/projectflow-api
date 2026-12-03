@@ -16,7 +16,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from alembic import command
 from app.core.cache import ResponseCache
 from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.core.events import EventPublisher
 from app.core.rate_limit import RateLimiter
+from app.core.realtime import RealtimeConnections
 from app.dependencies.database import get_db
 from app.main import create_app
 
@@ -31,6 +34,9 @@ def app() -> FastAPI:
     application.state.rate_limiter = RateLimiter(
         get_settings().model_copy(update={"rate_limit_enabled": False})
     )
+    disabled = get_settings().model_copy(update={"websocket_enabled": False})
+    application.state.event_publisher = EventPublisher(disabled)
+    application.state.realtime = RealtimeConnections(disabled, SessionLocal)
     return application
 
 

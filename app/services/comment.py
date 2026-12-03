@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core.events import publish_project_event
 from app.core.exceptions import ApplicationError
 from app.models.activity_log import ActivityLog
 from app.models.comment import Comment
@@ -84,6 +85,14 @@ class CommentService:
             )
 
         logger.info("Comment created successfully")
+        publish_project_event(
+            self.session,
+            "comment.created",
+            workspace_id,
+            project_id,
+            comment.id,
+            task_id=task_id,
+        )
         return result
 
     def list_for_user(
@@ -142,7 +151,8 @@ class CommentService:
             if comment.author_id != actor_id:
                 raise comment_forbidden()
             comment.content = content
-            if self.session.is_modified(comment, include_collections=False):
+            changed = self.session.is_modified(comment, include_collections=False)
+            if changed:
                 self.activities.add(
                     ActivityLog(
                         workspace_id=workspace_id,
@@ -155,6 +165,15 @@ class CommentService:
             self.session.flush()
 
         logger.info("Comment updated successfully")
+        if changed:
+            publish_project_event(
+                self.session,
+                "comment.updated",
+                workspace_id,
+                project_id,
+                comment_id,
+                task_id=task_id,
+            )
         return comment, author
 
     def delete(
@@ -199,3 +218,11 @@ class CommentService:
             )
 
         logger.info("Comment deleted successfully")
+        publish_project_event(
+            self.session,
+            "comment.deleted",
+            workspace_id,
+            project_id,
+            comment_id,
+            task_id=task_id,
+        )

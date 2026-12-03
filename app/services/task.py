@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.cache import cache_for_session
+from app.core.events import publish_project_event
 from app.core.exceptions import ApplicationError
 from app.core.notifications import enqueue_task_assignment
 from app.models.activity_log import ActivityLog
@@ -120,6 +121,9 @@ class TaskService:
             )
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
+        publish_project_event(
+            self.session, "task.created", workspace_id, project_id, task.id
+        )
         logger.info("Task created successfully")
         if task.assigned_to is not None:
             enqueue_task_assignment(task.id, task.assigned_to)
@@ -238,7 +242,8 @@ class TaskService:
             task = self._lock_task(workspace_id, project_id, task_id)
             for field, value in changes.model_dump(exclude_unset=True).items():
                 setattr(task, field, value)
-            if self.session.is_modified(task, include_collections=False):
+            changed = self.session.is_modified(task, include_collections=False)
+            if changed:
                 self.activities.add(
                     ActivityLog(
                         workspace_id=workspace_id,
@@ -252,6 +257,10 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task updated successfully")
+        if changed:
+            publish_project_event(
+                self.session, "task.updated", workspace_id, project_id, task_id
+            )
         return task
 
     def change_assignment(
@@ -294,6 +303,14 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task assignment changed successfully")
+        if assigned_to != previous_assignee:
+            publish_project_event(
+                self.session,
+                "task.assignment_changed",
+                workspace_id,
+                project_id,
+                task_id,
+            )
         if assigned_to is not None and assigned_to != previous_assignee:
             enqueue_task_assignment(task_id, assigned_to)
         return task
@@ -351,6 +368,9 @@ class TaskService:
 
         if old_status != status:
             cache_for_session(self.session).invalidate_workspace(workspace_id)
+            publish_project_event(
+                self.session, "task.status_changed", workspace_id, project_id, task_id
+            )
             logger.info("Task status changed to %s", status)
 
         return task
@@ -373,6 +393,7 @@ class TaskService:
             require_roles(actor_membership, ("owner", "admin"))
             self._lock_project(workspace_id, project_id)
             task = self._lock_task(workspace_id, project_id, task_id)
+            old_priority = task.priority
             task.priority = priority
             if self.session.is_modified(task, include_collections=False):
                 self.activities.add(
@@ -388,6 +409,10 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task priority changed to %s", priority)
+        if old_priority != priority:
+            publish_project_event(
+                self.session, "task.priority_changed", workspace_id, project_id, task_id
+            )
         return task
 
     def delete(
@@ -421,6 +446,9 @@ class TaskService:
 
         cache_for_session(self.session).invalidate_workspace(workspace_id)
         logger.info("Task deleted successfully")
+        publish_project_event(
+            self.session, "task.deleted", workspace_id, project_id, task_id
+        )
 
     def list_status_history(
         self,

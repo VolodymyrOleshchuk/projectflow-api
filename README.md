@@ -16,10 +16,11 @@ ProjectFlow is a REST API for team and project management, built as a backend te
 - Redis-backed IP rate limits for login, registration, and refresh.
 - Celery Worker/Beat processing for refresh-token retention cleanup.
 - Background plain-text task assignment emails, with local Mailpit delivery.
+- Project-scoped WebSocket notifications for committed task and comment changes.
 
 ## Tech stack
 
-Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Redis, Celery, SMTP/Mailpit, Docker Compose, Pytest, Ruff, and GitHub Actions.
+Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, PostgreSQL (psycopg 3), Alembic, PyJWT, Argon2id (pwdlib), Redis Pub/Sub, WebSockets (Uvicorn standard), Celery, SMTP/Mailpit, Docker Compose, Pytest, Ruff, and GitHub Actions.
 
 ## Quick start with Docker
 
@@ -500,6 +501,104 @@ and a durable delivery history are not provided. The database check and SMTP sen
 are separate steps, so assignment/access can change immediately after that check.
 Reassignment back to the same user can also make an older queued job appear current.
 Mailpit storage is ephemeral in this development setup.
+
+## Project WebSocket updates
+
+Connect to `/api/v1/workspaces/{workspace_id}/projects/{project_id}/ws` using
+`ws://localhost:8000` locally and `wss://` with TLS in deployments. Swagger UI
+does not provide an interactive WebSocket client. REST remains authoritative
+for reads and writes; the socket accepts no business commands.
+
+Send this initial message within 5 seconds (use an access JWT, never a refresh
+token). Non-browser clients may instead send `Authorization: Bearer <access JWT>`
+during the handshake. Tokens and other query parameters are rejected in URLs.
+
+```json
+{"type": "auth", "access_token": "<access JWT>"}
+```
+
+Wait for `{"type":"ready"}` before performing REST operations. No business
+events are sent before authentication and Redis subscription confirmation.
+Owners/admins can subscribe to workspace projects; members need current project
+membership. JWT signature, issuer, audience, expiry, token version, active user,
+and PostgreSQL access are checked before subscribing, before each event, and
+every 15 seconds while idle. No database session lives with the connection;
+synchronous database checks run in worker threads. Password changes, expiry,
+deactivation, access removal/demotion, or project deletion disconnect clients.
+Logout retains the existing access-JWT lifetime behavior.
+
+Supported types: `task.created`, `task.updated`, `task.status_changed`,
+`task.priority_changed`, `task.assignment_changed`, `task.deleted`,
+`comment.created`, `comment.updated`, and `comment.deleted`.
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "type": "comment.created",
+  "workspace_id": "00000000-0000-4000-8000-000000000002",
+  "project_id": "00000000-0000-4000-8000-000000000003",
+  "resource_type": "comment",
+  "resource_id": "00000000-0000-4000-8000-000000000004",
+  "task_id": "00000000-0000-4000-8000-000000000005",
+  "timestamp": "2026-12-02T12:00:00Z"
+}
+```
+
+Only identifiers and event metadata are included. Fetch current contents through
+authorized REST endpoints. Unchanged values, failed/rolled-back operations,
+automatic membership-related unassignments, and cascaded deletions produce no
+individual socket events; REST state must also be refreshed after access changes.
+
+| Variable | Default |
+| --- | --- |
+| `WEBSOCKET_ENABLED` | `true` |
+| `WEBSOCKET_AUTH_TIMEOUT_SECONDS` | `5`, positive, at most 30 |
+| `WEBSOCKET_ACCESS_CHECK_INTERVAL_SECONDS` | `15`, positive, at most 60 |
+
+Pub/Sub uses `REDIS_URL`, independently of cache/rate-limit switches. Channels
+are `projectflow:events:v1:workspace:<id>:project:<id>` and work across API
+processes sharing PostgreSQL, Redis, and JWT settings. Redis Pub/Sub channels
+span logical databases: use separate Redis servers for environment isolation.
+Messages are validated and checked against the connection scope. No token,
+email, description, or comment contents are published or logged.
+Uvicorn handshake URL logging and transport frame debugging are filtered to
+avoid leaking incorrectly supplied query tokens or initial authentication frames.
+
+| Close code | Client action |
+| --- | --- |
+| `4401` | Authentication missing/timed out, invalid, expired, or revoked; obtain a fresh access JWT through REST. |
+| `4403` | Workspace/project unavailable or access lost; stop subscribing until access is restored. |
+| `1008` / `1009` | Disabled endpoint, query parameters, invalid/unsupported messages / oversized text; correct the client. |
+| `1013` | Redis/database unavailable or send timeout; reconnect with bounded exponential backoff and jitter. |
+| `1001` | Server shutdown; reconnect after service recovery. |
+
+There is no replay or automatic server resubscription after a Redis failure.
+After reconnecting and receiving `ready`, reload REST state and reconcile
+notifications arriving during that reload. The Docker server bounds incoming
+messages to 8 KiB and four queued frames, disables compression, and uses protocol
+pings; outbound sends time out after two seconds. Subscriptions are closed on
+disconnect/shutdown; the async Redis pool is capped at 100 connections per API
+process (including health commands). Standalone Uvicorn should use the same
+WebSocket flags as the [Dockerfile](Dockerfile).
+
+These are ephemeral best-effort notifications: post-commit publish failures,
+crashes, disconnects, and Redis outages can lose events. REST writes still
+succeed; readiness does not depend on Pub/Sub. There is no outbox, persistence,
+exactly-once delivery, or guaranteed ordering across concurrent publishers.
+Authorization can change in the unavoidable gap between the database check and
+network delivery. Direct database writes do not publish events.
+
+Executable PowerShell-compatible demo (project dependencies already installed):
+
+```powershell
+$workspaceId = Read-Host "Workspace UUID"
+$projectId = Read-Host "Project UUID"
+
+.\.venv\Scripts\python.exe scripts\watch_project.py $workspaceId $projectId
+```
+
+The [demo](scripts/watch_project.py) prompts for an access token without echoing
+it. In another terminal, change a task through REST and observe its event.
 
 ## Security and limitations
 

@@ -53,7 +53,7 @@ jobs:
         run: python -m ruff check .
       - name: Check Ruff formatting
         run: python -m ruff format --check .
-      - name: Run full suite including Celery and email notification tests
+      - name: Run full suite including Celery, email, and Redis WebSocket tests
         run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=xml
       - name: Check Alembic metadata
         env:
