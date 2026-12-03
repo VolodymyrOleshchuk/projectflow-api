@@ -282,6 +282,20 @@ processing, and email notifications.
 [Editable Draw.io source](docs/diagrams/system-architecture.drawio) |
 [Architecture documentation](docs/architecture.md)
 
+## Docker Infrastructure
+
+ProjectFlow uses Docker Compose to orchestrate the API, PostgreSQL,
+Redis, Celery Worker, Celery Beat, and Mailpit.
+
+The diagram illustrates container networking, published ports,
+persistent storage, startup dependencies, and dedicated integration
+test services.
+
+![ProjectFlow Docker Infrastructure](docs/diagrams/docker-infrastructure.svg)
+
+[View full-size diagram](docs/diagrams/docker-infrastructure.svg) |
+[Editable Draw.io source](docs/diagrams/docker-infrastructure.drawio)
+
 ## Database Schema
 
 The Entity Relationship Diagram (ERD) illustrates the PostgreSQL database schema,
