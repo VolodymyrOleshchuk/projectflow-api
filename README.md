@@ -275,6 +275,7 @@ Install the development dependencies using the local setup instructions above. S
 docker compose --profile integration-test up -d --wait test-db test-redis
 $env:TEST_DATABASE_URL = "postgresql+psycopg://projectflow_test:projectflow_test_only@127.0.0.1:5433/projectflow_test"
 $env:TEST_REDIS_URL = "redis://127.0.0.1:6380/0"
+$env:EMAIL_NOTIFICATIONS_ENABLED = "false"
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .

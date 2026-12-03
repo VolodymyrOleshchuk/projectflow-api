@@ -73,7 +73,7 @@ services:
       SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-5}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-projectflow}:${POSTGRES_PASSWORD:-projectflow}@db:5432/${POSTGRES_DB:-projectflow}
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
