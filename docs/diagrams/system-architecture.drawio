@@ -1,0 +1,132 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" type="device" compressed="false">
+  <diagram id="pf-architecture" name="System Architecture">
+    <mxGraphModel dx="1500" dy="940" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="950" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="httpband" value="" style="rounded=1;arcSize=8;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" vertex="1" parent="1">
+          <mxGeometry x="28" y="112" width="1444" height="158" as="geometry" />
+        </mxCell>
+        <mxCell id="runtimeband" value="" style="rounded=1;arcSize=8;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" vertex="1" parent="1">
+          <mxGeometry x="28" y="355" width="1444" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="asyncband" value="" style="rounded=1;arcSize=8;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" vertex="1" parent="1">
+          <mxGeometry x="28" y="655" width="1444" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="title" value="ProjectFlow | System architecture" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=30;fontColor=#0F172A;fontStyle=1;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="24" width="1420" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Modular monolith · REST API and project-scoped real-time updates · Local Docker Compose deployment" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=15;fontColor=#475569;fontStyle=0;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="70" width="1420" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="h1" value="01  HTTP REQUEST FLOW" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=12;fontColor=#475569;fontStyle=1;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="119" width="1380" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="h2" value="02  REAL-TIME, DATA &amp;amp; JOB EXECUTION" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=12;fontColor=#475569;fontStyle=1;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="362" width="1380" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="h3" value="03  SCHEDULED MAINTENANCE &amp;amp; LOCAL EMAIL" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=12;fontColor=#475569;fontStyle=1;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="662" width="1380" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="client" value="&lt;b style=&quot;font-size:18px&quot;&gt;REST client&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Swagger UI / API consumer&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#FFFFFF;strokeColor=#94A3B8;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="48" y="155" width="200" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="api" value="&lt;b style=&quot;font-size:18px&quot;&gt;FastAPI routers&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;/api/v1 · Pydantic validation&lt;br&gt;HTTP error / response schemas&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E5F6F4;strokeColor=#27948B;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="308" y="155" width="230" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="auth" value="&lt;b style=&quot;font-size:18px&quot;&gt;Dependencies&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;JWT and active-user checks&lt;br&gt;Auth rate limits&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E8F0FF;strokeColor=#4F83DB;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="598" y="155" width="230" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="svc" value="&lt;b style=&quot;font-size:18px&quot;&gt;Services&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;RBAC and business rules&lt;br&gt;Transactions / post-commit hooks&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E8F0FF;strokeColor=#4F83DB;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="888" y="155" width="230" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="repo" value="&lt;b style=&quot;font-size:18px&quot;&gt;Repositories&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;SQLAlchemy 2.0&lt;br&gt;Parameterized SQL / ORM models&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E8F0FF;strokeColor=#4F83DB;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="1180" y="155" width="270" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="wsclient" value="&lt;b style=&quot;font-size:18px&quot;&gt;WebSocket client&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Initial JWT authentication&lt;br&gt;Receive-only notifications&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#FFFFFF;strokeColor=#94A3B8;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="48" y="400" width="200" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="ws" value="&lt;b style=&quot;font-size:18px&quot;&gt;WebSocket endpoint&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Project-scoped subscription&lt;br&gt;JWT and live DB access rechecks&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E5F6F4;strokeColor=#27948B;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="308" y="400" width="230" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="redis" value="&lt;b style=&quot;font-size:18px&quot;&gt;Redis 7.4&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;DB 0: cache and rate limits&lt;br&gt;Pub/Sub: project events&lt;br&gt;DB 1: Celery broker&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#FCEBEC;strokeColor=#C85B63;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="598" y="400" width="230" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="worker" value="&lt;b style=&quot;font-size:18px&quot;&gt;Celery Worker&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Assignment email jobs&lt;br&gt;Refresh-token cleanup&lt;br&gt;Independent DB sessions&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#EAF7EE;strokeColor=#4A9964;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="888" y="400" width="230" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="pg" value="&lt;b style=&quot;font-size:18px&quot;&gt;PostgreSQL 16&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Persistent application data&lt;br&gt;10 tables · Alembic migrations&lt;br&gt;Transactions and constraints&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#E8F0FF;strokeColor=#4F83DB;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="1180" y="400" width="270" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="beat" value="&lt;b style=&quot;font-size:18px&quot;&gt;Celery Beat&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Periodic cleanup schedule&lt;br&gt;Publishes jobs to broker&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#EAF7EE;strokeColor=#4A9964;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="598" y="695" width="230" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="mail" value="&lt;b style=&quot;font-size:18px&quot;&gt;Mailpit&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:13px;color:#334155&quot;&gt;Local SMTP :1025&lt;br&gt;Web UI :8025 · no forwarding&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fontFamily=Helvetica;fontSize=15;align=center;verticalAlign=middle;spacing=8;strokeWidth=1.5;shadow=0;fillColor=#FFF4DC;strokeColor=#C58B30;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="888" y="695" width="230" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="note1" value="&lt;b&gt;Authorization:&lt;/b&gt; REST and WebSocket access checks read current user and membership records in PostgreSQL via repositories." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=13;fontColor=#475569;fontStyle=0;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="815" width="1400" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="note2" value="&lt;b&gt;Reliability:&lt;/b&gt; PostgreSQL is authoritative; cache, Pub/Sub and email notifications are best-effort. REST remains the source of truth." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=13;fontColor=#475569;fontStyle=0;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="843" width="1400" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="note3" value="Solid arrows: request, data or job flow. Dashed arrows: optional Redis interactions and ephemeral notifications." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontFamily=Helvetica;fontSize=12;fontColor=#475569;fontStyle=0;spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="48" y="882" width="1400" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" value="HTTP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="client" target="api">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="api" target="auth">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="auth" target="svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="svc" target="repo">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" value="SQL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="repo" target="pg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" value="WS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;startArrow=block;startFill=1;" edge="1" parent="1" source="wsclient" target="ws">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" value="Pub/Sub" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#C85B63;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="redis" target="ws">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e8" value="Jobs" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="redis" target="worker">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e9" value="SQL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="worker" target="pg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e10" value="Rate limit" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#C85B63;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.25;entryY=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="auth" target="redis">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e11" value="Cache / publish / enqueue" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#C85B63;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.75;entryY=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="svc" target="redis">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1003" y="318" />
+              <mxPoint x="770" y="318" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e12" value="Schedule jobs" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;jumpStyle=arc;jumpSize=8;" edge="1" parent="1" source="beat" target="redis">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e13" value="SMTP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;jumpStyle=arc;jumpSize=8;" edge="1" parent="1" source="worker" target="mail">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e14" value="Fresh SQL authorization checks" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#64748B;fontColor=#334155;fontSize=12;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" edge="1" parent="1" source="ws" target="pg">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="423" y="595" />
+              <mxPoint x="1315" y="595" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

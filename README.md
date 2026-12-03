@@ -267,6 +267,21 @@ GET /api/v1/workspaces/{workspace_id}/projects?status=active&search=mobile&limit
 GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?priority=high&sort_by=due_date&sort_order=asc
 ```
 
+## System Architecture
+
+ProjectFlow follows a layered modular monolith architecture with
+separate API, business logic, and data access layers.
+
+The diagram illustrates REST request processing, authentication,
+database interactions, Redis caching and Pub/Sub, Celery background
+processing, and email notifications.
+
+![ProjectFlow System Architecture](docs/diagrams/system-architecture.svg)
+
+[View full-size diagram](docs/diagrams/system-architecture.svg) |
+[Editable Draw.io source](docs/diagrams/system-architecture.drawio) |
+[Architecture documentation](docs/architecture.md)
+
 ## Database Schema
 
 The Entity Relationship Diagram (ERD) illustrates the PostgreSQL database schema,
