@@ -267,6 +267,16 @@ GET /api/v1/workspaces/{workspace_id}/projects?status=active&search=mobile&limit
 GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/tasks?priority=high&sort_by=due_date&sort_order=asc
 ```
 
+## Database Schema
+
+The Entity Relationship Diagram (ERD) illustrates the PostgreSQL database schema,
+including tables, primary keys, foreign keys, and relationships between application entities.
+
+![ProjectFlow Database ERD](docs/diagrams/database-erd.svg)
+
+[View full-size diagram](docs/diagrams/database-erd.svg) |
+[DBML source](docs/diagrams/database-erd.dbml)
+
 ## Testing and code quality
 
 Install the development dependencies using the local setup instructions above. Start the isolated PostgreSQL and Redis test services and run tests from PowerShell:

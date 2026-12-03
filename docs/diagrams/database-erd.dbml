@@ -1,0 +1,225 @@
+// ProjectFlow database schema — derived from Alembic revisions 0002–0009.
+// Documentation only. Alembic remains the source of truth.
+Project ProjectFlow {
+  database_type: 'PostgreSQL'
+  Note: 'Team and project management platform'
+}
+
+Table users {
+  id uuid [pk, not null]
+  email varchar(320) [not null]
+  full_name varchar(200) [not null]
+  hashed_password varchar(255) [not null]
+  is_active boolean [not null, default: true]
+  token_version integer [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    email [unique, name: 'uq_users_email']
+  }
+
+  checks {
+    `token_version >= 0` [name: 'ck_users_token_version_nonnegative']
+    `length(trim(email)) > 0` [name: 'ck_users_email_nonempty']
+    `length(trim(full_name)) > 0` [name: 'ck_users_full_name_nonempty']
+  }
+}
+
+Table workspaces {
+  id uuid [pk, not null]
+  name varchar(120) [not null]
+  description text [null]
+  created_by uuid [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `length(btrim(name)) > 0` [name: 'ck_workspaces_name_nonempty']
+  }
+}
+
+Table workspace_members {
+  workspace_id uuid [not null]
+  user_id uuid [not null]
+  role varchar(16) [not null]
+  joined_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (workspace_id, user_id) [pk, name: 'pk_workspace_members']
+    user_id [name: 'ix_workspace_members_user_id']
+  }
+
+  checks {
+    `role IN ('owner', 'admin', 'member')` [name: 'ck_workspace_members_role']
+  }
+
+  // Partial unique index uq_workspace_members_one_owner_per_workspace: (workspace_id) WHERE role = 'owner'
+}
+
+Table projects {
+  id uuid [pk, not null]
+  workspace_id uuid [not null]
+  created_by uuid [not null]
+  name varchar(200) [not null]
+  description text [null]
+  status varchar(20) [not null, default: 'planning']
+  start_date date [null]
+  deadline date [null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (workspace_id, id) [unique, name: 'uq_projects_workspace_id_id']
+    (workspace_id, created_at, id) [name: 'ix_projects_workspace_created_at']
+    (workspace_id, status) [name: 'ix_projects_workspace_status']
+    (workspace_id, deadline, id) [name: 'ix_projects_workspace_deadline']
+    created_by [name: 'ix_projects_created_by']
+  }
+
+  checks {
+    `status IN ('planning', 'active', 'completed', 'archived')` [name: 'ck_projects_status']
+    `length(btrim(name)) > 0` [name: 'ck_projects_name_nonempty']
+    `description IS NULL OR length(description) <= 5000` [name: 'ck_projects_description_length']
+    `deadline IS NULL OR start_date IS NULL OR deadline >= start_date` [name: 'ck_projects_date_range']
+  }
+}
+
+Table project_members {
+  project_id uuid [not null]
+  workspace_id uuid [not null]
+  user_id uuid [not null]
+  assigned_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (project_id, user_id) [pk, name: 'pk_project_members']
+    (workspace_id, project_id) [name: 'ix_project_members_workspace_project']
+    (workspace_id, user_id) [name: 'ix_project_members_workspace_user']
+  }
+}
+
+Table tasks {
+  id uuid [pk, not null]
+  workspace_id uuid [not null]
+  project_id uuid [not null]
+  title varchar(200) [not null]
+  description text [null]
+  status varchar(20) [not null, default: 'todo']
+  priority varchar(20) [not null, default: 'medium']
+  due_date date [null]
+  assigned_to uuid [null]
+  created_by uuid [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (workspace_id, project_id, created_at, id) [name: 'ix_tasks_workspace_project_created_at_id']
+    (workspace_id, project_id, status) [name: 'ix_tasks_workspace_project_status']
+    (workspace_id, project_id, priority) [name: 'ix_tasks_workspace_project_priority']
+    (workspace_id, project_id, due_date) [name: 'ix_tasks_workspace_project_due_date']
+    (workspace_id, assigned_to) [name: 'ix_tasks_workspace_assigned_to']
+    created_by [name: 'ix_tasks_created_by']
+  }
+
+  checks {
+    `status IN ('todo', 'in_progress', 'review', 'done')` [name: 'ck_tasks_status']
+    `priority IN ('low', 'medium', 'high', 'urgent')` [name: 'ck_tasks_priority']
+    `length(btrim(title)) > 0` [name: 'ck_tasks_title_nonempty']
+    `description IS NULL OR length(description) <= 5000` [name: 'ck_tasks_description_length']
+  }
+}
+
+Table comments {
+  id uuid [pk, not null]
+  task_id uuid [not null]
+  author_id uuid [not null]
+  content text [not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (task_id, created_at, id) [name: 'ix_comments_task_created_at_id']
+    author_id [name: 'ix_comments_author_id']
+  }
+
+  checks {
+    `content ~ '[^[:space:]]'` [name: 'ck_comments_content_nonempty']
+    `length(content) <= 5000` [name: 'ck_comments_content_length']
+  }
+}
+
+Table task_status_history {
+  id uuid [pk, not null]
+  task_id uuid [not null]
+  old_status varchar(20) [not null]
+  new_status varchar(20) [not null]
+  changed_by uuid [not null]
+  changed_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (task_id, changed_at, id) [name: 'ix_task_status_history_task_changed_at']
+  }
+
+  checks {
+    `old_status IN ('todo', 'in_progress', 'review', 'done')` [name: 'ck_task_status_history_old_status']
+    `new_status IN ('todo', 'in_progress', 'review', 'done')` [name: 'ck_task_status_history_new_status']
+    `old_status != new_status` [name: 'ck_task_status_history_status_changed']
+  }
+}
+
+Table activity_logs {
+  id uuid [pk, not null]
+  workspace_id uuid [not null]
+  actor_id uuid [not null]
+  action varchar(64) [not null]
+  resource_type varchar(32) [not null]
+  resource_id uuid [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (workspace_id, created_at, id) [name: 'ix_activity_logs_workspace_created_at_id']
+  }
+}
+
+Table refresh_tokens {
+  id uuid [pk, not null]
+  user_id uuid [not null]
+  token_hash varchar(64) [not null]
+  family_id uuid [not null]
+  created_at timestamptz [not null, default: `now()`]
+  expires_at timestamptz [not null]
+  revoked_at timestamptz [null]
+  replaced_by_id uuid [null]
+
+  indexes {
+    token_hash [unique, name: 'uq_refresh_tokens_token_hash']
+    replaced_by_id [unique, name: 'uq_refresh_tokens_replaced_by_id']
+    user_id [name: 'ix_refresh_tokens_user_id']
+    family_id [name: 'ix_refresh_tokens_family_id']
+  }
+
+  checks {
+    `expires_at > created_at` [name: 'ck_refresh_tokens_expiry']
+    `replaced_by_id IS NULL OR (replaced_by_id != id AND revoked_at IS NOT NULL)` [name: 'ck_refresh_tokens_replacement']
+  }
+}
+
+// Foreign keys (including workspace-scoped composite references).
+Ref fk_workspaces_created_by_users: workspaces.created_by > users.id [delete: restrict]
+Ref fk_workspace_members_workspace: workspace_members.workspace_id > workspaces.id [delete: cascade]
+Ref fk_workspace_members_user: workspace_members.user_id > users.id [delete: cascade]
+Ref fk_projects_workspace: projects.workspace_id > workspaces.id [delete: cascade]
+Ref fk_projects_created_by_users: projects.created_by > users.id [delete: restrict]
+Ref fk_project_members_project_workspace: project_members.(workspace_id, project_id) > projects.(workspace_id, id) [delete: cascade]
+Ref fk_project_members_workspace_member: project_members.(workspace_id, user_id) > workspace_members.(workspace_id, user_id) [delete: cascade]
+Ref fk_tasks_project_workspace: tasks.(workspace_id, project_id) > projects.(workspace_id, id) [delete: cascade]
+Ref fk_tasks_assigned_to_users: tasks.assigned_to > users.id [delete: set null]
+Ref fk_tasks_created_by_users: tasks.created_by > users.id [delete: restrict]
+Ref fk_comments_task: comments.task_id > tasks.id [delete: cascade]
+Ref fk_comments_author_users: comments.author_id > users.id [delete: restrict]
+Ref fk_task_status_history_task: task_status_history.task_id > tasks.id [delete: cascade]
+Ref fk_task_status_history_user: task_status_history.changed_by > users.id [delete: restrict]
+Ref fk_activity_logs_workspace: activity_logs.workspace_id > workspaces.id [delete: cascade]
+Ref fk_activity_logs_actor: activity_logs.actor_id > users.id [delete: restrict]
+Ref fk_refresh_tokens_user: refresh_tokens.user_id > users.id [delete: cascade]
+Ref fk_refresh_tokens_replacement: refresh_tokens.id - refresh_tokens.replaced_by_id [delete: set null]
